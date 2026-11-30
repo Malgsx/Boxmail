@@ -1,0 +1,24 @@
+: keep-alive
+
+data: {"type":"hello","protocol":1,"version":"0.1.0 · development","local":false,"account_count":2,"server":null,"mesh_revision":null}
+
+data: {"type":"ready"}
+
+data: {"type":"notice","notice":{"Changed":{"revision":31,"accounts":["alpha"],"threads":[{"account":"alpha","id":"alpha:g:t:1a2258345d000013"}],"directory":true,"list":true,"reader":false,"whole_account":false}}}
+
+data: {"type":"notice","notice":{"Account":{"account":"alpha","state":"Idle","delta":{"visible_check":false,"added":1,"removed":0,"flags":0,"pages":1,"labels":0,"complete":true,"max_commit_us":120}}}}
+
+: keep-alive
+
+data: {"type":"refresh_required","missed":7}
+
+data: {"type":"outgoing","change":{"id":6,"account":"alpha","state":"accepted","filing":"none","progress":null}}
+
+data: {"type":"draft","change":{"id":"9fd59d86-5c8a-4cc6-8d0a-27dd5f834dd5","account":"alpha","server":{"Saved":{"revision":2,"at_ms":1795925765000}},"other":null}}
+
+data: {"type":"repair","progress":"Repairing"}
+
+data: {"type":"brand_new_frame","x":1}
+
+data: {"type":"stopped"}
+

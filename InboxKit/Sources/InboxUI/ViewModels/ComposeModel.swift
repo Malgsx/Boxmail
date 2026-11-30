@@ -1,0 +1,186 @@
+import Foundation
+import Observation
+
+/// Which field of the composer has the keyboard.
+public enum ComposeFocus: Hashable, Sendable {
+    case to, body
+
+    public static func initial(for draft: Draft) -> ComposeFocus? {
+        if draft.isForward { return draft.to.isEmpty ? .to : .body }
+        if draft.replyTo != nil || draft.quoted != nil { return .body }
+        return nil
+    }
+}
+
+/// The reply sheet: a draft kept as the person types ("Draft saved"), and Send.
+@MainActor @Observable
+public final class ComposeModel: Identifiable {
+    public enum SaveState: Sendable, Hashable { case unsaved, saving, saved }
+
+    public nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
+    public private(set) var draft: Draft
+    public private(set) var saveState: SaveState
+    public private(set) var error: String?
+    public private(set) var sending = false
+    /// The quoted original shows under what's written (Apple Mail's way); "···" folds it.
+    public var showsQuoted = true
+    @ObservationIgnored let service: any MailService
+    @ObservationIgnored weak var parent: InboxModel?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored let saveDelay: Duration
+    @ObservationIgnored private(set) var hasSaved: Bool
+
+    init(draft: Draft, service: any MailService, parent: InboxModel?, saved: Bool = false, saveDelay: Duration = .milliseconds(900)) {
+        self.draft = draft
+        self.service = service
+        self.parent = parent
+        self.saveState = saved ? .saved : .unsaved
+        self.hasSaved = saved
+        self.saveDelay = saveDelay
+    }
+
+    /// "To" as typed: names or addresses, separated by commas.
+    public var toText: String {
+        get { draft.to.joined(separator: ", ") }
+        set { edit { $0.to = newValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } } }
+    }
+
+    public var subject: String {
+        get { draft.subject }
+        set { edit { $0.subject = newValue } }
+    }
+
+    public var body: String {
+        get { draft.body }
+        set { edit { $0.body = newValue } }
+    }
+
+    /// The quoted original under the message (editable, as upstream's composer lets it be).
+    /// Emptied, there is none.
+    public var quoted: String {
+        get { draft.quoted ?? "" }
+        set { edit { $0.quoted = newValue.isEmpty ? nil : newValue } }
+    }
+
+    /// Where the cursor starts: a reply in its message, above the quote; a forward in To until
+    /// it has someone to go to; a new message nowhere until the person picks.
+    public var initialFocus: ComposeFocus? { ComposeFocus.initial(for: draft) }
+
+    public var canSend: Bool { !draft.to.isEmpty && !sending }
+
+    /// The small words beside the attach glyphs.
+    public var statusLine: String? { saveState == .saved ? Words.draftSaved : nil }
+
+    public func edit(_ change: (inout Draft) -> Void) {
+        let before = draft
+        change(&draft)
+        guard draft != before else { return }
+        error = nil
+        saveState = .unsaved
+        scheduleSave()
+    }
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        let delay = saveDelay
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.saveNow()
+        }
+    }
+
+    /// Save now (the debounce calls this; so may tests).
+    public func saveNow() async {
+        guard !draft.isEmpty else { return }
+        saveState = .saving
+        let snapshot = draft
+        do {
+            _ = try await service.saveDraft(snapshot)
+            hasSaved = true
+            if draft == snapshot { saveState = .saved }
+        } catch {
+            saveState = .unsaved
+        }
+    }
+
+    public private(set) var attaching = false
+
+    /// Adds a file or picture: the typed text is saved first, so nothing is lost if this fails.
+    public func attach(name: String, mime: String, data: Data) async {
+        guard data.count <= AttachLimit.maxBytes else { error = AttachLimit.tooBig; return }
+        saveTask?.cancel()
+        attaching = true
+        error = nil
+        defer { attaching = false }
+        // What is attached is what was typed when this began; text typed while it is on its way
+        // keeps its own debounced save.
+        let snapshot = draft
+        do {
+            let after = try await service.attach(to: snapshot, name: name, mime: mime, data: data)
+            draft.attachments = after.attachments
+            hasSaved = true
+            if draft.to == snapshot.to && draft.subject == snapshot.subject && draft.body == snapshot.body {
+                saveState = .saved
+            }
+        } catch let e as MailError {
+            self.error = e.message
+        } catch {
+            self.error = "That file couldn't be added. Try again."
+        }
+    }
+
+    public func removeAttachment(_ id: String) async {
+        do {
+            let after = try await service.removeAttachment(id, from: draft)
+            draft.attachments = after.attachments
+        } catch {
+            self.error = "That file couldn't be removed. Try again."
+        }
+    }
+
+    public func attachFailed(_ sentence: String) { error = sentence }
+
+    /// The accounts this message could go from instead. A reply stays with its conversation's
+    /// account, so it has none.
+    public var otherSenders: [Account] {
+        guard draft.replyTo == nil, let all = parent?.senders, all.count > 1 else { return [] }
+        return all
+    }
+
+    public func changeSender(to account: AccountID) async {
+        saveTask?.cancel()
+        await parent?.changeSender(of: self, to: account)
+    }
+
+    /// The same words on another account's draft; kept as the person types from here on.
+    func replaceDraft(with fresh: Draft) {
+        draft = fresh
+        error = nil
+        hasSaved = false
+        saveState = .unsaved
+        if !draft.isEmpty { scheduleSave() }
+    }
+
+    public func send() async {
+        guard canSend else { return }
+        saveTask?.cancel()
+        sending = true
+        await parent?.send(self)
+        sending = false
+    }
+
+    func failed(_ sentence: String) {
+        error = sentence
+    }
+
+    public func putAway() async {
+        saveTask?.cancel()
+        await parent?.putAway(self)
+    }
+
+    public func discard() async {
+        saveTask?.cancel()
+        await parent?.discard(self)
+    }
+}

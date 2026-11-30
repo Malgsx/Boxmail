@@ -1,0 +1,290 @@
+import Foundation
+import Observation
+import InboxAPI
+import InboxAuth
+import InboxUI
+
+/// Where the device key and the session record live.
+public struct AuthStores: Sendable {
+    public var keys: any DeviceKeyStore
+    public var sessions: any SessionStore
+
+    public init(keys: any DeviceKeyStore, sessions: any SessionStore) {
+        self.keys = keys
+        self.sessions = sessions
+    }
+
+    /// The app's: the Keychain, this device only.
+    public static func keychain(service: String) -> AuthStores {
+        AuthStores(keys: KeychainDeviceKeyStore(service: service), sessions: KeychainSessionStore(service: service))
+    }
+
+    /// Nothing kept past the process (tests, UI tests).
+    public static func inMemory() -> AuthStores {
+        AuthStores(keys: InMemoryDeviceKeyStore(), sessions: InMemorySessionStore())
+    }
+
+    /// Forgets the pairing here without asking any Mac.
+    func wipe() {
+        try? sessions.write(nil)
+        try? keys.deleteKey()
+    }
+}
+
+/// The app's one session: which Mac it's paired with, the mail service for it, and the way
+/// between Connect and the mailbox. Show `InboxRootView(service: session.service, …)` with
+/// `.id(session.generation)`, so the screens start over whenever the service is replaced.
+@MainActor @Observable
+public final class AppSession {
+    public enum Phase: Sendable, Equatable {
+        /// Reading the saved session.
+        case starting
+        /// No Mac: Connect.
+        case connect
+        /// Paired: the mailbox.
+        case mail
+        /// The demo mail (a DEBUG launch option).
+        case demo
+    }
+
+    public private(set) var phase: Phase = .starting
+    /// What the screens read. Replaced on pairing, sign-out and forgetting.
+    public private(set) var service: any MailService = UnpairedMailService()
+    /// Changes with `service`.
+    public private(set) var generation = 0
+    /// The paired Mac's name, once known.
+    public private(set) var macName: String?
+    /// The paired Mac's address.
+    public private(set) var macAddress: URL?
+    /// One sentence about the last sign-in event worth saying (shown in Settings and on Connect).
+    public private(set) var notice: String?
+    /// The name this iPhone gives itself when pairing (Inbox's device list shows it).
+    public let deviceName: String
+    /// This iPhone's push registration on the paired Mac; nil while not paired (and in the demo).
+    public private(set) var push: PushClient?
+
+    @ObservationIgnored private let stores: AuthStores
+    @ObservationIgnored private let authHTTP: any AuthHTTPClient
+    @ObservationIgnored private let transport: @Sendable (AuthEndpoint) -> any HTTPTransport
+    @ObservationIgnored private let options: LiveMailService.Options
+    @ObservationIgnored private var manager: SessionManager?
+    @ObservationIgnored private var busy = false
+
+    /// - Parameters:
+    ///   - stores: `.keychain(service:)` in the app.
+    ///   - deviceName: what the Mac lists this iPhone as.
+    ///   - authHTTP, transport: the network for sign-in and for mail (stubs in tests).
+    public init(stores: AuthStores, deviceName: String,
+                authHTTP: any AuthHTTPClient = URLSessionAuthHTTPClient(),
+                transport: @escaping @Sendable (AuthEndpoint) -> any HTTPTransport = { URLSessionTransport(session: LiveTransport.urlSession(for: $0)) },
+                options: LiveMailService.Options = LiveMailService.Options()) {
+        self.stores = stores
+        self.deviceName = deviceName
+        self.authHTTP = authHTTP
+        self.transport = transport
+        self.options = options
+    }
+
+    /// The demo mail, with no Mac (a DEBUG launch option).
+    public func showDemo(_ scenario: DemoMailService.Scenario = .standard) {
+        replace(with: DemoMailService(options: .init(scenario: scenario)), phase: .demo)
+        macName = "Mac Studio"
+    }
+
+    // MARK: Launch
+
+    /// Reads the saved session: the mailbox if this iPhone is paired, else Connect.
+    public func restore() async {
+        let manager = makeManager()
+        guard let manager else {
+            replace(with: UnpairedMailService(), phase: .connect)
+            return
+        }
+        let state = await manager.state
+        guard let endpoint = await manager.endpoint else {
+            replace(with: UnpairedMailService(), phase: .connect)
+            return
+        }
+        if state == .failed(.unknownOrRemovedDevice) {
+            notice = LiveMap.pairAgain
+            replace(with: UnpairedMailService(), phase: .connect)
+            return
+        }
+        open(endpoint, manager: manager)
+    }
+
+    /// The session manager over the stores. A saved record that can't be read (a key that's gone)
+    /// is forgotten: this iPhone pairs again.
+    private func makeManager() -> SessionManager? {
+        if let manager { return manager }
+        do {
+            manager = try SessionManager(http: authHTTP, keyStore: stores.keys, sessionStore: stores.sessions)
+        } catch {
+            stores.wipe()
+            notice = "This iPhone's saved connection couldn't be read. Connect it again."
+            manager = try? SessionManager(http: authHTTP, keyStore: stores.keys, sessionStore: stores.sessions)
+        }
+        return manager
+    }
+
+    private func open(_ endpoint: AuthEndpoint, manager: SessionManager) {
+        let auth = SessionAuth(manager: manager, endpoint: endpoint)
+        let live = LiveMailService(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint), options: options) { [weak self] in
+            await self?.admissionLost()
+        }
+        macAddress = endpoint.baseURL
+        macName = nil
+        replace(with: live, phase: .mail)
+        push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
+        let generation = self.generation
+        Task { [weak self] in
+            await live.start()
+            let name = await live.macName()
+            guard let self, self.generation == generation else { return }
+            self.macName = name
+        }
+    }
+
+    private func replace(with service: any MailService, phase: Phase) {
+        if let old = self.service as? LiveMailService {
+            Task { await old.close() }
+        }
+        self.service = service
+        self.phase = phase
+        generation += 1
+        if phase != .mail { push = nil }
+    }
+
+    /// The Mac stopped letting this iPhone in (signed out there, or the key removed): Connect,
+    /// with why.
+    private func admissionLost() {
+        guard phase == .mail else { return }
+        notice = LiveMap.pairAgain
+        macName = nil
+        macAddress = nil
+        replace(with: UnpairedMailService(), phase: .connect)
+    }
+
+    // MARK: Pairing
+
+    /// A scanned or pasted link: pairs, then opens the mail. Returns a sentence when it didn't work
+    /// (InboxRootView's `onPairingLink`).
+    public func pair(link text: String) async -> String? {
+        guard !busy else { return "Already connecting. Wait a moment." }
+        busy = true
+        defer { busy = false }
+        let link: PairingLink
+        do {
+            link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch {
+            return Self.sentence(for: error)
+        }
+        if phase == .demo { return "This build is showing the demo mail." }
+        if let manager, await manager.endpoint != nil {
+            // Paired before, and that pairing no longer works here: start clean.
+            await forgetLocally()
+        }
+        guard let manager = makeManager() else { return Self.sentence(for: AuthError.secureStorageFailure) }
+        do {
+            try await manager.pair(with: link, deviceName: deviceName)
+        } catch {
+            return Self.sentence(for: error)
+        }
+        guard let endpoint = await manager.endpoint else { return Self.sentence(for: AuthError.invalidResponse) }
+        notice = nil
+        open(endpoint, manager: manager)
+        return nil
+    }
+
+    static func sentence(for error: any Error) -> String {
+        switch error as? AuthError {
+        case .invalidPairingLink?: return "That isn't a pairing link from Inbox on your Mac."
+        case .pairingCodeUnavailable?: return "That code was used or has expired. Make a new one on your Mac."
+        case .networkFailure?: return "Your Mac couldn't be reached. Check that remote access is on there, then try again."
+        case .rateLimited?: return "Your Mac is limiting sign-ins for now. Try again in a few minutes."
+        case .unsupportedProtocol?: return "Inbox on this Mac is a version \(AppIdentity.displayName) can't talk to."
+        case .operationInProgress?: return "Already connecting. Wait a moment."
+        case .secureStorageFailure?: return "\(AppIdentity.displayName) couldn't use this iPhone's Keychain."
+        case .unknownOrRemovedDevice?, .signedOutEverywhere?: return "Your Mac turned this iPhone away. Make a new code there and try again."
+        case let auth?: return auth.errorDescription ?? "Connecting didn't work. Try again."
+        case nil: return "Connecting didn't work. Try again."
+        }
+    }
+
+    // MARK: Leaving
+
+    /// Signs this iPhone out on every Mac, then shows Connect. Returns a sentence when the Macs
+    /// couldn't confirm it (this iPhone is signed out either way).
+    @discardableResult
+    /// The accounts on the paired Mac, for Settings.
+    public func accounts() async -> [InboxUI.Account] {
+        (try? await service.directory())?.accounts ?? []
+    }
+
+    /// Renames an account on the Mac. Answers a sentence when it couldn't.
+    public func rename(account: InboxUI.AccountID, to name: String) async -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 60 else { return "A name needs 1 to 60 characters." }
+        guard let live = service as? LiveMailService else { return "Names can be changed once this iPhone is connected to your Mac." }
+        do {
+            try await live.renameAccount(account, to: name)
+            return nil
+        } catch {
+            return "The name couldn't be changed. Check the connection to your Mac and try again."
+        }
+    }
+
+    public func signOut() async -> String? {
+        guard phase == .mail || phase == .connect, let manager = makeManager() else { return nil }
+        if let live = service as? LiveMailService { await live.close() }
+        var said: String?
+        do {
+            try await manager.signOut()
+        } catch AuthError.remoteSignOutUnconfirmed {
+            said = "Signed out on this iPhone. Your Mac couldn't confirm it, so remove this iPhone in Inbox's Settings there."
+        } catch {
+            await forgetLocally()
+            said = "Signed out on this iPhone. Your Mac couldn't be reached, so remove this iPhone in Inbox's Settings there."
+        }
+        notice = said
+        macName = nil
+        macAddress = nil
+        replace(with: UnpairedMailService(), phase: .connect)
+        return said
+    }
+
+    /// Forgets the Mac on this iPhone alone, asking no Mac (for a Mac that's gone). The Mac still
+    /// lists this iPhone until it's removed there.
+    public func forgetThisMac() async {
+        // The Mac would go on notifying a phone that forgot it: take the registration away while
+        // the session still works (a Mac that's gone doesn't answer, and that's fine).
+        try? await push?.unregister()
+        if let live = service as? LiveMailService { await live.close() }
+        await forgetLocally()
+        notice = nil
+        macName = nil
+        macAddress = nil
+        replace(with: UnpairedMailService(), phase: .connect)
+    }
+
+    private func forgetLocally() async {
+        manager = nil
+        stores.wipe()
+    }
+
+    // MARK: Foreground and background
+
+    /// The scene became active or went to the background. Active: catch up (the service has no
+    /// push). Background: close the stream.
+    public func sceneActive(_ active: Bool) async {
+        guard let live = service as? LiveMailService else { return }
+        if active {
+            await live.catchUp()
+        } else {
+            await live.suspend()
+        }
+    }
+
+    /// Whether a sign-in record is saved (tests).
+    var hasSavedSession: Bool { (try? stores.sessions.read()) != nil }
+}

@@ -1,0 +1,13 @@
+{"answer":{"Submission":{
+  "waiting":{"reason":"held","next_try_ms":1795925765427},"progress":null,
+  "scheduled_ms":null,"released_ms":null,"remote_entry":null,"failure":null,
+  "conversation":null,
+  "draft":{"server":"Local","other_version":null,"quote":"","from":"alpha@inbox-fixture.invalid",
+    "id":"9fd59d86-5c8a-4cc6-8d0a-27dd5f834dd5","account":"alpha","revision":2,"mode":"New",
+    "fields":{"to":["beta@inbox-fixture.invalid"],"cc":[],"bcc":[],"subject":"From the phone",
+      "body":"Sent from the Night Docs phone against the stand-in.\n"},"…":"…"},
+  "sender":"alpha@inbox-fixture.invalid","id":6,"account":"alpha","state":"held",
+  "due_ms":1795925765427,
+  "mid":"278e2353-d74a-4e87-b47c-fea1506479a7@inbox-fixture.invalid",
+  "filing":"none","check_to":null,"reply":false,"confirmed":false
+}}}

@@ -1,0 +1,518 @@
+import Foundation
+
+/// A `MailService` over the mockups' synthetic mail. It mutates for real (read, star, archive,
+/// delete, undo, drafts, send with its hold), so the screens are live in previews and in an app
+/// built without a Mac.
+public actor DemoMailService: MailService {
+    /// The states the screens need to show.
+    public enum Scenario: Sendable, Hashable {
+        case standard
+        /// No mail anywhere.
+        case empty
+        /// Work's first sync is under way and nothing has arrived.
+        case firstSync
+        /// The Mac has no network.
+        case offline
+        /// Work needs to be signed in again.
+        case signInNeeded
+        /// Every list fails to load.
+        case listFails
+        /// No Mac paired yet.
+        case notPaired
+        /// Work and Family as the person's own accounts, both able to send: New message asks
+        /// which to write from.
+        case twoSenders
+    }
+
+    public struct Options: Sendable {
+        public var scenario: Scenario
+        /// How long each call takes, as if over the network.
+        public var latency: Duration
+        /// How long a body "fetched ahead" takes to arrive.
+        public var bodyDelay: Duration
+        public var holdSeconds: TimeInterval
+        public var now: @Sendable () -> Date
+
+        public init(scenario: Scenario = .standard, latency: Duration = .milliseconds(150), bodyDelay: Duration = .milliseconds(1400),
+                    holdSeconds: TimeInterval = SendHold.seconds, now: @escaping @Sendable () -> Date = { Date() }) {
+            self.scenario = scenario
+            self.latency = latency
+            self.bodyDelay = bodyDelay
+            self.holdSeconds = holdSeconds
+            self.now = now
+        }
+
+        /// No waiting at all: for tests.
+        public static func instant(scenario: Scenario = .standard, now: @escaping @Sendable () -> Date = { Date() }) -> Options {
+            Options(scenario: scenario, latency: .zero, bodyDelay: .zero, holdSeconds: SendHold.seconds, now: now)
+        }
+    }
+
+    private enum UndoRecord: Sendable {
+        case archive(ConversationID)
+        case trash(ConversationID, wasInInbox: Bool)
+    }
+
+    private struct Hold: Sendable {
+        var draft: Draft
+        var until: Date
+    }
+
+    private let options: Options
+    private var accounts: [Account]
+    private var convs: [DemoConversation]
+    private var undos: [UndoToken: UndoRecord] = [:]
+    private var drafts: [DraftID: Draft] = [:]
+    private var holds: [OutgoingID: Hold] = [:]
+    private var listeners: [UUID: AsyncStream<MailChange>.Continuation] = [:]
+    private var fetching: Set<ConversationID> = []
+    private var counter = 0
+    private let macName = "Mac Studio"
+    private let syncedAt: Date
+
+    public init(options: Options = Options()) {
+        self.options = options
+        let now = options.now()
+        syncedAt = now
+        var accounts = DemoData.accounts()
+        var convs = DemoData.conversations(now: now)
+        switch options.scenario {
+        case .empty:
+            convs = []
+        case .firstSync:
+            convs = []
+            accounts[0].firstSync = true
+            accounts[0].sync = .syncing
+        case .signInNeeded:
+            accounts[0].trouble = AccountTrouble(.signIn)
+            accounts[0].sync = .signInNeeded
+        case .offline:
+            let since = now.addingTimeInterval(-25 * 60)
+            for i in accounts.indices { accounts[i].trouble = AccountTrouble(.offline, since: since) }
+        case .twoSenders:
+            for i in accounts.indices { accounts[i].synthetic = false }
+        case .standard, .listFails, .notPaired:
+            break
+        }
+        self.accounts = accounts
+        self.convs = convs
+        // One draft, as the mockup's drawer counts: a reply to "Saturday?", begun and put away.
+        // Its text is the shape an IMAP account's saved reply has on the Mac: the words, a blank
+        // line, then the attribution and quoted lines, with no quote recorded apart.
+        if let saturday = convs.first(where: { $0.subject == "Saturday?" }), let ana = saturday.messages.last,
+           case .text(let said) = ana.body {
+            let wire = "10:30 is fine. I'll\n\n"
+                + DraftText.replyQuote(from: "\(ana.fromName) <\(ana.fromAddress)>", date: ana.date, text: said)
+            let parts = DraftText.split(body: wire, quote: "")
+            let d = Draft(id: DraftID("d-saturday"), replyTo: saturday.id, accountID: saturday.account,
+                          fromName: "Personal", fromAddress: "jordan@postbox.example", to: ["Ana Duarte"],
+                          subject: "Re: Saturday?", body: parts.body, quoted: parts.quote)
+            drafts[d.id] = d
+        }
+    }
+
+    // MARK: Helpers
+
+    private func pause() async {
+        if options.latency > .zero { try? await Task.sleep(for: options.latency) }
+    }
+
+    private func emit(_ change: MailChange) {
+        for c in listeners.values { c.yield(change) }
+    }
+
+    private func nextID(_ prefix: String) -> String {
+        counter += 1
+        return "\(prefix)\(counter)"
+    }
+
+    private func index(_ id: ConversationID) throws -> Int {
+        guard let i = convs.firstIndex(where: { $0.id == id }) else { throw MailError(Words.targetGone) }
+        return i
+    }
+
+    private func account(_ id: AccountID) -> Account? { accounts.first { $0.id == id } }
+
+    private func requireWritable(_ c: DemoConversation) throws {
+        if account(c.account)?.readOnly == true { throw MailError(Words.readOnlyLine) }
+    }
+
+    private func row(_ c: DemoConversation) -> ListRow {
+        let a = account(c.account)
+        return ListRow(id: c.id, accountID: c.account, accountLetter: a?.letter ?? "?", senders: c.senders,
+                       messageCount: c.messages.count, subject: c.subject.isEmpty ? Words.noSubject : c.subject,
+                       preview: c.preview, date: c.date, unread: c.unread, starred: c.starred,
+                       hasAttachment: c.hasAttachment, hasDraft: c.hasDraft, readOnly: a?.readOnly ?? false)
+    }
+
+    private func draftRow(_ d: Draft) -> ListRow {
+        let a = account(d.accountID)
+        let who = d.to.first.map { "To \($0.split(separator: " ").first.map(String.init) ?? $0)" } ?? "To no one yet"
+        return ListRow(id: ConversationID("draft:\(d.id.rawValue)"), accountID: d.accountID, accountLetter: a?.letter ?? "?",
+                       senders: who, messageCount: 1, subject: d.subject.isEmpty ? Words.noSubject : d.subject,
+                       preview: d.body, date: options.now(), unread: false, draftID: d.id, readOnly: false)
+    }
+
+    private func members(_ place: Place) -> [DemoConversation] {
+        let live = convs.filter { !$0.trashed && !$0.spam }
+        switch place {
+        case .allInboxes: return live.filter(\.inInbox)
+        case .inbox(let a): return live.filter { $0.inInbox && $0.account == a }
+        case .starred: return live.filter(\.starred)
+        case .drafts: return []
+        case .sent: return live.filter { $0.messages.contains(where: \.isMe) }
+        case .allMail: return live
+        case .spam: return convs.filter(\.spam)
+        case .trash: return convs.filter(\.trashed)
+        case .label(let a, let l): return live.filter { $0.account == a && $0.labels.contains(l) }
+        }
+    }
+
+    private func inTab(_ list: [DemoConversation], _ tab: ListTab?) -> [DemoConversation] {
+        switch tab {
+        case nil: return list
+        case .important: return list.filter { $0.split == .important }
+        case .other: return list.filter { $0.split == .other }
+        case .label(let l):
+            let inScope = Set(list.map(\.account))
+            return convs.filter { c in !c.trashed && !c.spam && c.labels.contains(l) && inScope.contains(c.account) }
+        }
+    }
+
+    private func tabs(for place: Place) -> [TabInfo] {
+        guard place.hasTabs else { return [] }
+        let list = members(place)
+        func info(_ tab: ListTab, _ title: String) -> TabInfo {
+            let m = inTab(list, tab)
+            return TabInfo(tab: tab, title: title, unread: m.filter(\.unread).count, total: m.count)
+        }
+        var out = [info(.important, "Important"), info(.other, "Other")]
+        if case .inbox(let a) = place, a != DemoData.work { return out }
+        out.append(info(.label(DemoData.receipts), "Receipts"))
+        out.append(info(.label(DemoData.travel), "Travel"))
+        return out
+    }
+
+    // MARK: MailService
+
+    public func directory() async throws -> MailDirectory {
+        await pause()
+        let inbox = members(.allInboxes)
+        let places: [PlaceEntry] = [
+            PlaceEntry(place: .allInboxes, name: "All inboxes", count: inbox.filter { $0.split == .important && $0.unread }.count),
+            PlaceEntry(place: .starred, name: "Starred"),
+            PlaceEntry(place: .drafts, name: "Drafts", count: drafts.count),
+            PlaceEntry(place: .sent, name: "Sent"),
+            PlaceEntry(place: .allMail, name: "All mail"),
+            PlaceEntry(place: .spam, name: "Spam"),
+            PlaceEntry(place: .trash, name: "Trash"),
+        ]
+        var accts = accounts
+        for i in accts.indices {
+            for j in accts[i].labels.indices {
+                let l = accts[i].labels[j].id
+                accts[i].labels[j].unread = convs.filter { !$0.trashed && $0.labels.contains(l) && $0.unread }.count
+            }
+        }
+        return MailDirectory(places: places, accounts: accts)
+    }
+
+    public func connection() async -> ConnectionState {
+        switch options.scenario {
+        case .notPaired: return ConnectionState(macName: nil, status: .notPaired)
+        case .offline: return ConnectionState(macName: macName, status: .offline(since: syncedAt.addingTimeInterval(-25 * 60)))
+        case .firstSync: return ConnectionState(macName: macName, status: .syncing)
+        default: return ConnectionState(macName: macName, status: .upToDate(at: syncedAt))
+        }
+    }
+
+    public func listPage(place: Place, tab: ListTab?, after cursor: PageCursor?, limit: Int) async throws -> ListPage {
+        await pause()
+        if options.scenario == .listFails { throw MailError("\(macName) didn't answer.") }
+        let start = cursor.flatMap { Int($0.rawValue) } ?? 0
+        let all: [ListRow]
+        if place == .drafts {
+            all = drafts.values.sorted { $0.id.rawValue < $1.id.rawValue }.map(draftRow)
+        } else {
+            let effectiveTab = place.hasTabs ? (tab ?? .important) : nil
+            all = inTab(members(place), effectiveTab).sorted { $0.date > $1.date }.map(row)
+        }
+        let end = min(all.count, start + max(1, limit))
+        let rows = start < end ? Array(all[start..<end]) : []
+        return ListPage(rows: rows, next: end < all.count ? PageCursor(String(end)) : nil, tabs: tabs(for: place))
+    }
+
+    public func conversation(_ id: ConversationID) async throws -> Conversation {
+        await pause()
+        let i = try index(id)
+        let c = convs[i]
+        if !c.pending.isEmpty && !fetching.contains(id) {
+            fetching.insert(id)
+            let delay = options.bodyDelay
+            Task {
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                self.arrive(id)
+            }
+        }
+        let a = account(c.account)
+        return Conversation(id: c.id, subject: c.subject.isEmpty ? Words.noSubject : c.subject, accountID: c.account,
+                            accountName: a?.name ?? "", accountLetter: a?.letter ?? "?", readOnly: a?.readOnly ?? false,
+                            starred: c.starred, messages: c.messages)
+    }
+
+    private func arrive(_ id: ConversationID) {
+        fetching.remove(id)
+        guard let i = convs.firstIndex(where: { $0.id == id }) else { return }
+        for (mid, body) in convs[i].pending {
+            if let j = convs[i].messages.firstIndex(where: { $0.id == mid }) { convs[i].messages[j].body = body }
+        }
+        convs[i].pending = [:]
+        emit(.conversation(id))
+    }
+
+    public func reloadBody(_ message: MessageID, in conversation: ConversationID) async throws -> MessageBody {
+        await pause()
+        let i = try index(conversation)
+        guard let j = convs[i].messages.firstIndex(where: { $0.id == message }) else { throw MailError(Words.targetGone) }
+        if let body = convs[i].failsOnce.removeValue(forKey: message) {
+            convs[i].messages[j].body = body
+        }
+        return convs[i].messages[j].body
+    }
+
+    public func setRead(_ ids: [ConversationID], read: Bool) async throws {
+        await pause()
+        for id in ids {
+            let i = try index(id)
+            try requireWritable(convs[i])
+            if read {
+                for j in convs[i].messages.indices { convs[i].messages[j].unread = false }
+            } else if let last = convs[i].messages.indices.last {
+                convs[i].messages[last].unread = true
+            }
+            emit(.conversation(id))
+        }
+        emit(.list)
+        emit(.directory)
+    }
+
+    public func setStarred(_ id: ConversationID, starred: Bool) async throws {
+        await pause()
+        let i = try index(id)
+        try requireWritable(convs[i])
+        convs[i].starred = starred
+        emit(.conversation(id))
+        emit(.list)
+    }
+
+    public func archive(_ id: ConversationID) async throws -> UndoToken {
+        await pause()
+        let i = try index(id)
+        try requireWritable(convs[i])
+        convs[i].inInbox = false
+        let token = UndoToken(nextID("u"))
+        undos[token] = .archive(id)
+        emit(.list)
+        emit(.directory)
+        return token
+    }
+
+    public func trash(_ id: ConversationID) async throws -> UndoToken {
+        await pause()
+        let i = try index(id)
+        try requireWritable(convs[i])
+        let token = UndoToken(nextID("u"))
+        undos[token] = .trash(id, wasInInbox: convs[i].inInbox)
+        convs[i].trashed = true
+        convs[i].inInbox = false
+        emit(.list)
+        emit(.directory)
+        return token
+    }
+
+    public func undo(_ token: UndoToken) async throws {
+        await pause()
+        guard let record = undos.removeValue(forKey: token) else { throw MailError("There's nothing to undo.") }
+        switch record {
+        case .archive(let id):
+            convs[try index(id)].inInbox = true
+        case .trash(let id, let was):
+            let i = try index(id)
+            convs[i].trashed = false
+            convs[i].inInbox = was
+        }
+        emit(.list)
+        emit(.directory)
+    }
+
+    public func search(_ query: String, limit: Int) async throws -> [ListRow] {
+        await pause()
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return [] }
+        return convs
+            .filter { c in
+                !c.trashed && !c.spam && (c.subject.lowercased().contains(q) || c.senders.lowercased().contains(q)
+                    || c.messages.contains { m in
+                        if case .text(let t) = m.body, t.lowercased().contains(q) { return true }
+                        return m.fromName.lowercased().contains(q)
+                    })
+            }
+            .sorted { $0.date > $1.date }
+            .prefix(limit)
+            .map(row)
+    }
+
+    public func newDraft(_ kind: DraftKind) async throws -> Draft {
+        await pause()
+        let id = DraftID(nextID("d"))
+        let cid: ConversationID
+        let forward: Bool
+        switch kind {
+        case .new:
+            let a = accounts.first(where: { !$0.readOnly }) ?? accounts[0]
+            return Draft(id: id, accountID: a.id, fromName: a.name, fromAddress: a.address)
+        case .newFrom(let chosen):
+            guard let a = account(chosen) else { throw MailError(Words.targetGone) }
+            guard a.canSend else { throw MailError(Words.cantSendFrom(a.name)) }
+            return Draft(id: id, accountID: a.id, fromName: a.name, fromAddress: a.address)
+        case .reply(let c), .replyAll(let c): cid = c; forward = false
+        case .forward(let c): cid = c; forward = true
+        }
+        let everyone: Bool
+        if case .replyAll = kind { everyone = true } else { everyone = false }
+        let c = convs[try index(cid)]
+        let a = account(c.account)
+        let target = forward ? c.messages.last : (c.messages.last { !$0.isMe } ?? c.messages.last)
+        let prefix = forward ? "Fwd: " : "Re: "
+        let subject = c.subject.lowercased().hasPrefix(prefix.lowercased()) ? c.subject : prefix + c.subject
+        // The engine's draft text (inbox_mail make_draft), mapped as the live service maps it. A
+        // reply comes as an IMAP account's does: the attribution and quoted lines in the text,
+        // none recorded apart; a forward with its quote recorded too.
+        var parts: (body: String, quote: String?) = ("", nil)
+        if let t = target, case .text(let text) = t.body {
+            let who = t.isMe ? "Jordan Lee <\(t.fromAddress)>" : "\(t.fromName) <\(t.fromAddress)>"
+            if forward {
+                let quote = DraftText.forwardQuote(from: who, date: t.date, subject: c.subject, to: [t.toLine], text: text)
+                parts = DraftText.split(body: "\n\n" + quote, quote: quote)
+            } else {
+                parts = DraftText.split(body: DraftText.replyQuote(from: who, date: t.date, text: text), quote: "")
+            }
+        }
+        return Draft(id: id, replyTo: forward ? nil : cid, accountID: c.account, fromName: a?.name ?? "", fromAddress: a?.address ?? "",
+                     to: forward ? [] : Self.recipients(of: c.messages, target: target, everyone: everyone), subject: subject,
+                     body: parts.body, quoted: parts.quote)
+    }
+
+    /// Who a reply goes to: the sender, and with "everyone" the other people in the conversation.
+    static func recipients(of messages: [Message], target: Message?, everyone: Bool) -> [String] {
+        guard let target else { return [] }
+        var out = [target.fromName]
+        if everyone {
+            for m in messages where !m.isMe && !out.contains(m.fromName) { out.append(m.fromName) }
+        }
+        return out
+    }
+
+    public func draft(_ id: DraftID) async throws -> Draft {
+        await pause()
+        guard let d = drafts[id] else { throw MailError("This draft isn't here anymore.") }
+        return d
+    }
+
+    public func saveDraft(_ draft: Draft) async throws -> Draft {
+        await pause()
+        drafts[draft.id] = draft
+        if let c = draft.replyTo, let i = convs.firstIndex(where: { $0.id == c }) { convs[i].hasDraft = true }
+        emit(.directory)
+        return draft
+    }
+
+    public func attach(to draft: Draft, name: String, mime: String, data: Data) async throws -> Draft {
+        await pause()
+        var d = drafts[draft.id] ?? draft
+        d.to = draft.to; d.subject = draft.subject; d.body = draft.body; d.quoted = draft.quoted
+        d.attachments.append(DraftFile(id: UUID().uuidString, name: name, byteCount: data.count))
+        drafts[d.id] = d
+        return d
+    }
+
+    public func removeAttachment(_ id: String, from draft: Draft) async throws -> Draft {
+        await pause()
+        var d = drafts[draft.id] ?? draft
+        d.attachments.removeAll { $0.id == id }
+        drafts[d.id] = d
+        return d
+    }
+
+    public func discardDraft(_ id: DraftID) async throws {
+        await pause()
+        if let d = drafts.removeValue(forKey: id), let c = d.replyTo, let i = convs.firstIndex(where: { $0.id == c }) {
+            convs[i].hasDraft = drafts.values.contains { $0.replyTo == c }
+        }
+        emit(.directory)
+        emit(.list)
+    }
+
+    public func send(_ draft: Draft) async throws -> OutgoingHold {
+        await pause()
+        if draft.to.isEmpty { throw MailError("Add someone to send it to.") }
+        drafts.removeValue(forKey: draft.id)
+        let id = OutgoingID(nextID("o"))
+        let until = options.now().addingTimeInterval(options.holdSeconds)
+        holds[id] = Hold(draft: draft, until: until)
+        let seconds = options.holdSeconds
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            self.deliver(id)
+        }
+        emit(.directory)
+        return OutgoingHold(id: id, until: until, subject: draft.subject)
+    }
+
+    /// Ends a hold now (tests; the hold's own timer calls it too).
+    public func deliver(_ id: OutgoingID) {
+        guard let hold = holds.removeValue(forKey: id) else { return }
+        let d = hold.draft
+        let now = options.now()
+        let preview = d.body.split(separator: "\n").first.map(String.init) ?? d.body
+        if let cid = d.replyTo, let i = convs.firstIndex(where: { $0.id == cid }) {
+            let n = convs[i].messages.count + 1
+            convs[i].messages.append(Message(id: MessageID("\(cid.rawValue).\(n)"), fromName: "Jordan Lee", fromAddress: d.fromAddress,
+                                             isMe: true, toLine: "to \(d.to.joined(separator: ", "))", date: now, preview: preview, body: .text(d.messageText)))
+            if !convs[i].senders.contains("me") { convs[i].senders += ", me" }
+            convs[i].hasDraft = drafts.values.contains { $0.replyTo == cid }
+            emit(.conversation(cid))
+        } else {
+            let cid = ConversationID(nextID("c-sent"))
+            convs.append(DemoConversation(id: cid, account: d.accountID, subject: d.subject, senders: "me",
+                                          messages: [Message(id: MessageID("\(cid.rawValue).1"), fromName: "Jordan Lee", fromAddress: d.fromAddress,
+                                                             isMe: true, toLine: "to \(d.to.joined(separator: ", "))", date: now, preview: preview, body: .text(d.messageText))],
+                                          split: .important, inInbox: false))
+        }
+        emit(.sent(id))
+        emit(.list)
+    }
+
+    public func undoSend(_ id: OutgoingID) async throws -> Draft {
+        await pause()
+        guard let hold = holds.removeValue(forKey: id) else { throw MailError("It was sent already.") }
+        drafts[hold.draft.id] = hold.draft
+        emit(.directory)
+        return hold.draft
+    }
+
+    public func changes() -> AsyncStream<MailChange> {
+        let (stream, continuation) = AsyncStream.makeStream(of: MailChange.self, bufferingPolicy: .bufferingNewest(32))
+        let key = UUID()
+        listeners[key] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeListener(key) }
+        }
+        return stream
+    }
+
+    private func removeListener(_ key: UUID) { listeners[key] = nil }
+
+    /// Whether a message is still in its hold (tests).
+    public func isHeld(_ id: OutgoingID) -> Bool { holds[id] != nil }
+}

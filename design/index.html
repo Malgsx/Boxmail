@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inbox for iPhone · mockups</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#e8e9ec;font:15px/20px -apple-system,"SF Pro Text",Inter,system-ui,sans-serif;color:#1b1c1d;-webkit-font-smoothing:antialiased}
+.board{width:1410px;margin:0 auto;padding:56px 64px 72px}
+.board>h1{font-size:22px;line-height:28px;font-weight:650;margin:0 0 4px;letter-spacing:-.01em}
+.board>p{margin:0 0 44px;color:#6a6b70;max-width:760px}
+.grid{display:grid;grid-template-columns:repeat(3,390px);gap:64px 56px;justify-content:space-between}
+figure{margin:0}
+figcaption{margin-top:26px;padding:0 6px}
+figcaption b{display:block;font-weight:600}
+figcaption span{color:#6a6b70;font-size:14px}
+
+.phone{
+  --page:#fbfbfa;--ink:#1b1c1d;--ink2:#5d5e63;--ink3:#8a8b90;
+  --hair:rgba(27,28,29,.085);--fill:rgba(27,28,29,.05);--raised:#ffffff;
+  --accent:oklch(0.515 0.15 268);--scrim:rgba(27,28,29,.14);--key:#ffffff;--kb:#e6e7ea;
+  width:390px;height:844px;border-radius:56px;background:var(--page);color:var(--ink);
+  position:relative;overflow:hidden;
+  box-shadow:0 0 0 10px #0e0e10,0 0 0 11.5px #46464b,0 34px 60px -24px rgba(20,20,30,.4);
+}
+.phone.dark{
+  --page:oklch(0.178 0.003 285);--ink:#ececec;--ink2:#a9aaae;--ink3:#77787d;
+  --hair:rgba(255,255,255,.08);--fill:rgba(255,255,255,.065);--raised:oklch(0.245 0.004 285);
+  --accent:oklch(0.72 0.12 268);--scrim:rgba(0,0,0,.42);--key:oklch(0.34 0.004 285);--kb:oklch(0.22 0.004 285);
+}
+.status{height:54px;display:flex;align-items:center;justify-content:space-between;padding:8px 30px 0 44px;font-weight:600;font-size:16px;position:relative;z-index:30}
+.status .isl{position:absolute;left:50%;top:11px;width:122px;height:35px;margin-left:-61px;border-radius:20px;background:#000}
+.status .sys{display:flex;gap:6px;align-items:center}
+.home{position:absolute;left:50%;bottom:8px;width:136px;height:5px;margin-left:-68px;border-radius:3px;background:var(--ink);opacity:.9;z-index:40}
+svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+.band{height:48px;display:flex;align-items:center;padding:0 8px}
+.band .t{font-size:17px;font-weight:600;flex:1;padding-left:4px}
+.btn{width:40px;height:40px;display:grid;place-items:center;color:var(--ink);flex:none}
+.tabs{display:flex;gap:22px;padding:2px 20px 10px;font-size:15px;color:var(--ink3);font-weight:500}
+.tabs .on{color:var(--ink);font-weight:600}
+.tabs i{font-style:normal;font-weight:400;color:var(--ink3);margin-left:5px;font-variant-numeric:tabular-nums}
+.day{padding:12px 20px 4px;font-size:13px;color:var(--ink3)}
+.row{position:relative;padding:8px 20px 9px 36px}
+.row .l1{display:flex;align-items:center;gap:7px}
+.row .who{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:450}
+.row .n{font-size:12.5px;color:var(--ink3)}
+.row .sp{flex:1}
+.row .acct,.chip{width:17px;height:17px;border-radius:4.5px;background:var(--fill);color:var(--ink2);font-size:10.5px;font-weight:650;display:grid;place-items:center;flex:none;line-height:1}
+.row time{font-size:13px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.row .l2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink3);margin-top:1px}
+.row .l2 b{font-weight:400;color:var(--ink2);margin-right:7px}
+.row.un .who{font-weight:650}
+.row.un .l2 b{font-weight:600;color:var(--ink)}
+.row.un::before{content:"";position:absolute;left:17px;top:15px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.row svg.m{width:14px;height:14px;color:var(--ink3)}
+.fab{position:absolute;right:20px;bottom:36px;width:54px;height:54px;border-radius:50%;background:var(--ink);color:var(--page);display:grid;place-items:center;box-shadow:0 8px 20px -6px rgba(0,0,0,.35);z-index:20}
+
+.notice{position:absolute;left:16px;right:16px;bottom:34px;background:var(--raised);border:1px solid var(--hair);border-radius:13px;box-shadow:0 12px 30px -8px rgba(0,0,0,.4);padding:13px 16px;display:flex;align-items:center;z-index:25}
+.notice span{flex:1}
+.notice .undo{font-weight:600;position:relative;padding-bottom:5px;margin-bottom:-5px}
+.notice .undo::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:62%;background:var(--ink3);border-radius:1px}
+.listend{position:absolute;left:0;right:0;bottom:0;height:114px;background:var(--page);z-index:22}
+
+/* conversation */
+.conv{padding:6px 20px 0}
+.conv h2{font-size:24px;line-height:29px;font-weight:650;letter-spacing:-.015em;margin:0}
+.meta{display:flex;align-items:center;gap:7px;color:var(--ink2);margin-top:8px;font-size:14px}
+.fold{display:flex;gap:8px;height:36px;align-items:center;font-size:14.5px;white-space:nowrap}
+.fold b{font-weight:500}
+.fold span{flex:1;overflow:hidden;text-overflow:ellipsis;color:var(--ink3)}
+.fold time,.msg time{color:var(--ink3);font-size:13px}
+.folds{margin-top:18px}
+.msg{margin-top:14px}
+.msg .h{display:flex;align-items:baseline;gap:8px}
+.msg .h b{font-weight:600}
+.msg .h span{flex:1;color:var(--ink3);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msg .to{color:var(--ink3);font-size:14px;margin-top:2px}
+.msg p{font-size:16px;line-height:24px;margin:16px 0 0}
+.file{display:flex;gap:10px;align-items:center;border:1px solid var(--hair);border-radius:10px;padding:10px 12px;margin-top:20px}
+.file small{color:var(--ink3);font-size:13px;display:block;line-height:16px}
+.newword{color:var(--ink3);font-size:13px;margin-top:20px}
+.replybar{position:absolute;left:0;right:0;bottom:0;padding:10px 12px 30px 16px;display:flex;gap:4px;align-items:center;background:var(--page);border-top:1px solid var(--hair)}
+.replybar .f{flex:1;height:42px;border-radius:12px;background:var(--fill);display:flex;align-items:center;gap:9px;padding:0 13px;color:var(--ink2)}
+
+/* drawer */
+.scrim{position:absolute;inset:0;background:var(--scrim);z-index:26}
+.drawer{position:absolute;left:0;top:0;bottom:0;width:316px;background:var(--raised);border-right:1px solid var(--hair);z-index:27;padding:62px 10px 0;box-shadow:20px 0 50px -20px rgba(0,0,0,.25);display:flex;flex-direction:column}
+.dr{height:40px;display:flex;align-items:center;gap:12px;padding:0 10px;border-radius:9px}
+.dr.on{background:var(--fill);font-weight:600}
+.dr .c{margin-left:auto;color:var(--ink3);font-size:13px;font-variant-numeric:tabular-nums;font-weight:400}
+.dr small{color:var(--ink3);font-size:13px}
+.dr.sub{padding-left:44px;height:36px;color:var(--ink2)}
+.dh{padding:16px 10px 4px;font-size:13px;color:var(--ink3)}
+.dfoot{margin-top:auto;border-top:1px solid var(--hair);padding:10px 0 26px}
+.dfoot .st{padding:4px 10px 6px;font-size:13px;line-height:18px;color:var(--ink3)}
+.dfoot .st b{color:var(--ink2);font-weight:500}
+
+/* compose */
+.sheetband{height:52px;display:flex;align-items:center;padding:0 16px}
+.sheetband .t{flex:1;text-align:center;font-weight:600;font-size:17px}
+.sheetband .x{width:64px}
+.send{height:34px;padding:0 15px;border-radius:17px;background:var(--ink);color:var(--page);font-weight:600;display:grid;place-items:center;width:64px}
+.fld{display:flex;gap:10px;padding:11px 0;margin:0 20px;border-bottom:1px solid var(--hair)}
+.fld label{color:var(--ink3);width:58px;flex:none}
+.fld .v{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fld .v small{color:var(--ink3);font-size:15px}
+.body{padding:16px 20px;font-size:16px;line-height:24px}
+.caret{display:inline-block;width:2px;height:21px;background:var(--accent);vertical-align:-4px;margin-left:1px}
+.quote{margin-top:16px;display:inline-grid;place-items:center;width:34px;height:20px;border-radius:6px;background:var(--fill);color:var(--ink2);letter-spacing:1px;font-weight:700;line-height:10px;padding-bottom:6px}
+.tools{position:absolute;left:0;right:0;bottom:292px;height:44px;display:flex;align-items:center;gap:2px;padding:0 10px;border-top:1px solid var(--hair);color:var(--ink2)}
+.tools .saved{margin-left:auto;font-size:13px;color:var(--ink3);padding-right:8px}
+.kb{position:absolute;left:0;right:0;bottom:0;height:292px;background:var(--kb);padding:8px 3px 0}
+.kr{display:flex;justify-content:center;gap:6px;margin-bottom:11px}
+.k{width:33px;height:43px;border-radius:6px;background:var(--key);display:grid;place-items:center;font-size:23px;font-weight:300;box-shadow:0 1px 0 rgba(0,0,0,.28)}
+.k.w{width:44px;background:var(--fill);font-size:15px;font-weight:400}
+.k.sp{width:190px;font-size:16px;font-weight:400}
+.k.r{width:92px;background:var(--fill);font-size:16px;font-weight:400}
+
+/* pair */
+.pair{padding:26px 28px 0}
+.pair .mark{font-weight:650;font-size:15px;color:var(--ink2)}
+.pair h2{font-size:30px;line-height:35px;font-weight:680;letter-spacing:-.02em;margin:14px 0 10px}
+.pair p{color:var(--ink2);font-size:16px;line-height:23px;margin:0}
+.cam{margin:26px auto 0;width:274px;height:274px;border-radius:26px;background:#141416;position:relative;display:grid;place-items:center;overflow:hidden}
+.cam .qr{display:grid;grid-template-columns:repeat(25,6px);grid-auto-rows:6px;opacity:.5;transform:rotate(-4deg)}
+.cam .qr i{background:#fff}.cam .qr u{background:transparent}
+.cam .c{position:absolute;width:34px;height:34px;border:3px solid #fff;border-radius:3px}
+.cam .c.a{left:34px;top:34px;border-right:0;border-bottom:0;border-top-left-radius:12px}
+.cam .c.b{right:34px;top:34px;border-left:0;border-bottom:0;border-top-right-radius:12px}
+.cam .c.d{left:34px;bottom:34px;border-right:0;border-top:0;border-bottom-left-radius:12px}
+.cam .c.e{right:34px;bottom:34px;border-left:0;border-top:0;border-bottom-right-radius:12px}
+.steps{margin:24px 0 0;padding:0;list-style:none;counter-reset:s}
+.steps li{counter-increment:s;display:flex;gap:12px;padding:6px 0;font-size:15.5px;line-height:21px}
+.steps li::before{content:counter(s);width:21px;height:21px;border-radius:6px;background:var(--fill);color:var(--ink2);font-size:12px;font-weight:650;display:grid;place-items:center;flex:none}
+.ghost{margin-top:20px;height:46px;border:1px solid var(--hair);border-radius:12px;display:grid;place-items:center;font-weight:600}
+.fine{position:absolute;left:28px;right:28px;bottom:40px;text-align:center;color:var(--ink3);font-size:13px;line-height:18px}
+</style>
+</head>
+<body>
+<div class="board">
+  <h1>Inbox for iPhone</h1>
+  <p>Six screens in Inbox's own style: the Paper page, neutral greys, one indigo accent for the unread dot and the caret, the system face, two-line rows under 520&nbsp;pt, hairlines instead of cards, no label colours.</p>
+  <div class="grid" id="grid"></div>
+</div>
+<script>
+const I = {
+  menu:'<path d="M4 7h16M4 12h16M4 17h10"/>',
+  search:'<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
+  pen:'<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="m14 8 3 3"/>',
+  back:'<path d="m14.5 5-7 7 7 7"/>',
+  archive:'<rect x="3.5" y="5" width="17" height="4" rx="1"/><path d="M5 9v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+  trash:'<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',
+  more:'<circle cx="6" cy="12" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="18" cy="12" r=".9" fill="currentColor"/>',
+  reply:'<path d="M10 7 5 12l5 5"/><path d="M5 12h9a5 5 0 0 1 5 5v1"/>',
+  fwd:'<path d="m14 7 5 5-5 5"/><path d="M19 12h-9a5 5 0 0 0-5 5v1"/>',
+  star:'<path d="m12 4 2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.7-4.8 2.7 1-5.4-4-3.8 5.4-.7z"/>',
+  clip:'<path d="m19 11-7 7a4 4 0 0 1-5.700-5.700l7.500-7.500a2.700 2.700 0 0 1 3.800 3.800L10 16.200a1.300 1.300 0 0 1-1.900-1.900L15 7.500"/>',
+  inbox:'<path d="M4 13 6.500 5h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h4.500l1 2.500h5l1-2.500H20"/>',
+  draft:'<path d="M7 3.500h7l4 4V20a.5.5 0 0 1-.5.5h-10.500A.5.5 0 0 1 6.500 20V4a.5.5 0 0 1 .5-.5z"/><path d="M14 3.500V8h4"/>',
+  sent:'<path d="M20 4 3.500 10.500l6.500 3 3 6.500z"/><path d="m10 13.500 4-4"/>',
+  all:'<rect x="4" y="5" width="16" height="14" rx="1.500"/><path d="m4 8 8 6 8-6"/>',
+  gear:'<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>',
+  file:'<path d="M7 3.500h7l4 4V20a.5.5 0 0 1-.5.5h-10.500A.5.5 0 0 1 6.500 20V4a.5.5 0 0 1 .5-.5z"/><path d="M14 3.500V8h4"/>',
+  photo:'<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.500"/><path d="m5 17 5-4 3 2.500 3-3 4 4"/>',
+  spam:'<path d="M8.500 4h7L20 8.500v7L15.500 20h-7L4 15.500v-7z"/><path d="M12 8.500v4.500M12 16v.1"/>',
+};
+const ic=(n,c='i')=>'<svg class="'+c+'" viewBox="0 0 24 24">'+I[n]+'</svg>';
+const status='<div class="status"><span>9:41</span><div class="isl"></div><div class="sys">'
+ +'<svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx=".7"/><rect x="5" y="5.500" width="3" height="6.500" rx=".7"/><rect x="10" y="3" width="3" height="9" rx=".7"/><rect x="15" y="0" width="3" height="12" rx=".7"/></svg>'
+ +'<svg width="17" height="12" viewBox="0 0 17 12" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round"><path d="M1.500 4.200a10 10 0 0 1 14 0M4 6.900a6.400 6.400 0 0 1 9 0"/><circle cx="8.500" cy="10" r="1.200" fill="currentColor" stroke="none"/></svg>'
+ +'<svg width="27" height="13" viewBox="0 0 27 13" fill="none"><rect x=".5" y=".5" width="23" height="12" rx="3.500" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="20" height="9" rx="2" fill="currentColor"/><rect x="25" y="4.500" width="1.500" height="4" rx=".7" fill="currentColor" opacity=".45"/></svg>'
+ +'</div></div>';
+const home='<div class="home"></div>';
+
+const mail=[
+ ['Parcelpath','', 'Shipped: your Pinecone Books order','Your Pinecone Books order has shipped. It should arrive Friday.','P','11:26',0,''],
+ ['Sasha Ellis','','Sunday afternoon','Mum says she can take Pip on Sunday afternoon if we want to go to the cinema.','F','11:17',0,''],
+ ['Harbor Coffee Co.','','Order 75707 confirmed','Thanks for your order. Ready for pickup at 11:30.','P','11:03',1,''],
+ ['Marcus Bell','','Lunch?','Thai place or the new ramen counter? I can do 12:30.','W','10:59',1,''],
+ ['Priya Raman','','Q1 planning doc, your section','Hi Jordan, I\'ve started the Q1 planning doc and left you a few questions.','W','10:23',1,'c'],
+ ['Marcus, Tomás','3','Flaky sync test on CI','Pinned and removed the retry. Twelve green runs in a row.','W','09:05',1,''],
+ ['Ana, me','4','Saturday?','Actually the forecast says rain until 10, so maybe 10:30.','P','08:35',1,''],
+ ['Sasha, me','3','Pip\'s party on Saturday','Perfect. The party starts at 4 so that\'s plenty of time.','F','07:35',1,'c'],
+ ['Hana, me','3','New empty states for the notebook view','Good call. Updated in the same file, and I matched the spacing.','W','06:35',0,'sc'],
+];
+const yest=[
+ ['Tomás Ortega','','Offsite dates','Either week works for me. Leaning towards the 14th.','W','18:12',0,''],
+ ['Lena Fischer','2','Keys for the weekend','I\'ll leave them with the neighbour at number 9.','P','16:40',0,''],
+];
+function row(m){
+  const marks=(m[7].includes('s')?'<svg class="m" viewBox="0 0 24 24" fill="currentColor"><path d="m12 3.500 2.600 5.400 5.900.8-4.300 4.100 1.100 5.900L12 16.900l-5.300 2.800 1.100-5.900-4.300-4.100 5.900-.8z"/></svg>':'')
+   +(m[7].includes('c')?ic('clip','i m'):'');
+  return '<div class="row'+(m[6]?' un':'')+'"><div class="l1"><span class="who">'+m[0]+'</span>'+(m[1]?'<span class="n">'+m[1]+'</span>':'')
+   +'<span class="sp"></span>'+marks+'<span class="acct">'+m[4]+'</span><time>'+m[5]+'</time></div>'
+   +'<div class="l2"><b>'+m[2]+'</b>'+m[3]+'</div></div>';
+}
+function inbox(list,counts){
+  return status+'<div class="band"><div class="btn">'+ic('menu')+'</div><div class="t">All inboxes</div><div class="btn">'+ic('search')+'</div></div>'
+   +'<div class="tabs"><span class="on">Important<i>'+counts[0]+'</i></span><span>Other<i>'+counts[1]+'</i></span><span>Receipts</span><span>Travel</span></div>'
+   +'<div class="day">Today</div>'+list.map(row).join('')+'<div class="day">Yesterday</div>'+yest.map(row).join('');
+}
+
+const screens=[];
+
+/* 1 pairing */
+(function(){
+  let s=7,q='';
+  const r=()=>(s=(s*1103515245+12345)&0x7fffffff)/0x7fffffff;
+  const finder=(x,y,ox,oy)=>{const a=x-ox,b=y-oy;if(a<0||b<0||a>6||b>6)return null;return (a==0||a==6||b==0||b==6||(a>1&&a<5&&b>1&&b<5))};
+  for(let y=0;y<25;y++)for(let x=0;x<25;x++){
+    let f=finder(x,y,0,0);if(f===null)f=finder(x,y,18,0);if(f===null)f=finder(x,y,0,18);
+    const quiet=(x<8&&y<8)||(x>16&&y<8)||(x<8&&y>16);
+    const on=f!==null?f:(quiet?false:r()>.52);
+    q+=on?'<i></i>':'<u></u>';
+  }
+  screens.push(['Connect to your Mac','Scan the code from Settings › Remote access once. Accounts and mail stay on the Mac; the phone holds only its own key.','',
+   status+'<div class="pair"><div class="mark">Inbox</div><h2>Connect to your Mac</h2>'
+   +'<p>Inbox runs on your Mac. This iPhone is a window onto it, so there are no accounts to add here.</p>'
+   +'<div class="cam"><div class="qr">'+q+'</div><i class="c a"></i><i class="c b"></i><i class="c d"></i><i class="c e"></i></div>'
+   +'<ol class="steps"><li>On your Mac, open Settings › Remote access.</li><li>Point this iPhone at the code.</li></ol>'
+   +'<div class="ghost">Paste a link instead</div></div>'
+   +'<div class="fine">A code works once, for five minutes.</div>'+home]);
+})();
+
+/* 2 inbox */
+screens.push(['All inboxes','Two-line rows: who and when, then the subject with the message\'s start a tone back. Unread is a dot and heavier type. The account letter shows because several accounts are listed.','',
+  inbox(mail,[6,12])+'<div class="fab">'+ic('pen')+'</div>'+home]);
+
+/* 3 conversation */
+screens.push(['Conversation','Earlier messages fold to one line; space parts them, never a rule. Reply sits under the thumb.','',
+  status+'<div class="band"><div class="btn">'+ic('back')+'</div><div class="t">All inboxes</div><div class="btn">'+ic('archive')+'</div><div class="btn">'+ic('trash')+'</div><div class="btn">'+ic('more')+'</div></div>'
+  +'<div class="conv"><h2>Pip\'s party on Saturday</h2><div class="meta"><span class="chip">F</span>Family · 3 messages</div>'
+  +'<div class="folds"><div class="fold"><b>Sasha Ellis</b><span>Are we still on for Saturday? I can bring the cake if you…</span><time>Tue</time></div>'
+  +'<div class="fold"><b>me</b><span>Yes! Could we come a bit early to help set up?</span><time>Tue</time></div></div>'
+  +'<div class="newword">New</div>'
+  +'<div class="msg" style="margin-top:6px"><div class="h"><b>Sasha Ellis</b><span>sasha@cloudbox.example</span><time>07:35</time></div><div class="to">to me</div>'
+  +'<p>Perfect. The party starts at 4 so that\'s plenty of time. Come round the side gate, the front door sticks.</p>'
+  +'<p>I\'ve attached the map for the others. Could you forward it to Ana?</p>'
+  +'<div class="file">'+ic('file')+'<div>party-map.pdf<small>240 KB</small></div></div></div></div>'
+  +'<div class="replybar"><div class="f">'+ic('reply')+'Reply to Sasha</div><div class="btn">'+ic('fwd')+'</div></div>'+home]);
+
+/* 4 drawer */
+(function(){
+  const dr=(i,n,c,on)=>'<div class="dr'+(on?' on':'')+'">'+ic(i)+n+(c?'<span class="c">'+c+'</span>':'')+'</div>';
+  const ac=(l,n,k)=>'<div class="dr"><span class="chip" style="width:22px;height:22px;font-size:12px;border-radius:6px">'+l+'</span>'+n+'<small>'+k+'</small></div>';
+  screens.push(['Folders','The drawer over the list: places, accounts, then the open account\'s labels. Its foot says which Mac the phone is reading from, with Settings below.','',
+   inbox(mail,[6,12])+'<div class="scrim"></div><div class="drawer">'
+   +dr('inbox','All inboxes','6',1)+dr('star','Starred','')+dr('draft','Drafts','1')+dr('sent','Sent','')+dr('all','All mail','')+dr('spam','Spam','')+dr('trash','Trash','')
+   +'<div class="dh">Accounts</div>'+ac('W','Work','Google')+ac('P','Personal','IMAP · Read-only')+ac('F','Family','IMAP')
+   +'<div class="dh">Work</div><div class="dr sub">Clients</div><div class="dr sub">Receipts</div><div class="dr sub">Travel</div>'
+   +'<div class="dfoot"><div class="st"><b>Mac Studio</b><br>Up to date at 9:41</div>'+dr('gear','Settings','')+'</div></div>'+home]);
+})();
+
+/* 5 reply */
+(function(){
+  const rows=['qwertyuiop','asdfghjkl','zxcvbnm'];
+  const kr=(s,pre,post)=>'<div class="kr">'+(pre||'')+[...s].map(c=>'<div class="k">'+c+'</div>').join('')+(post||'')+'</div>';
+  const kb='<div class="kb">'+kr(rows[0])+kr(rows[1])
+   +kr(rows[2],'<div class="k w" style="margin-right:8px">⇧</div>','<div class="k w" style="margin-left:8px">⌫</div>')
+   +'<div class="kr"><div class="k w" style="width:88px">123</div><div class="k sp">space</div><div class="k r">return</div></div></div>';
+  screens.push(['Reply','A sheet with the account it goes from. The draft is kept as you type; Send holds the message for ten seconds with Undo.','',
+   status+'<div class="sheetband"><div class="x">Cancel</div><div class="t">Reply</div><div class="send">Send</div></div>'
+   +'<div class="fld"><label>To</label><div class="v">Sasha Ellis</div></div>'
+   +'<div class="fld"><label>From</label><div class="v">Family <small>jordan@cloudbox.example</small></div></div>'
+   +'<div class="fld"><label>Subject</label><div class="v">Re: Pip\'s party on Saturday</div></div>'
+   +'<div class="body">Side gate, got it. We\'ll be there by 3:30 with balloons, and I\'ve sent Ana the map<span class="caret"></span><br><span class="quote">···</span></div>'
+   +'<div class="tools"><div class="btn">'+ic('clip')+'</div><div class="btn">'+ic('photo')+'</div><span class="saved">Draft saved</span></div>'+kb+home]);
+})();
+
+/* 6 dark + undo */
+screens.push(['Dark, after archiving','The same design in dark. One notice at a time; the list ends above it, and the bar beside Undo counts down.','dark',
+  inbox(mail.filter((m,i)=>i!=3),[5,12])+'<div class="listend"></div><div class="notice"><span>Archived “Lunch?”</span><b class="undo">Undo</b></div>'+home]);
+
+document.getElementById('grid').innerHTML=screens.map((s,i)=>'<figure><div class="phone '+s[2]+'">'+s[3]+'</div><figcaption><b>'+(i+1)+' · '+s[0]+'</b><span>'+s[1]+'</span></figcaption></figure>').join('');
+</script>
+</body>
+</html>

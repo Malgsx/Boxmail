@@ -1,0 +1,286 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+/// The reply sheet (.sheetband, .fld, .body, .tools): Cancel, the title, Send; To, From and
+/// Subject over hairlines; the message; attach glyphs and "Draft saved" riding above the keyboard.
+struct ComposeSheet: View {
+    @Bindable var model: ComposeModel
+    @Environment(\.palette) private var palette
+    private let askingCancel: State<Bool>
+    private let pickingFile = State(initialValue: false)
+    private let pickingPhoto = State(initialValue: false)
+    private let photo = State<PhotosPickerItem?>(initialValue: nil)
+    @FocusState private var focus: ComposeFocus?
+
+    init(model: ComposeModel) {
+        self.model = model
+        askingCancel = State(initialValue: false)
+    }
+
+    private var title: String {
+        if model.draft.replyTo != nil { return Words.reply }
+        if model.draft.subject.hasPrefix("Fwd:") { return Words.forward }
+        return Words.newMessage
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            band
+            field("To") {
+                TextField("", text: $model.toText)
+                    .inboxFont(.row)
+                    .focused($focus, equals: .to)
+                    .accessibilityLabel("To")
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.emailAddress)
+                    .autocorrectionDisabled()
+                    #endif
+            }
+            field("From") {
+                let from = (Text(model.draft.fromName).foregroundStyle(palette.ink)
+                            + Text(" \(model.draft.fromAddress)").foregroundStyle(palette.faint))
+                    .inboxFont(.row)
+                    .lineLimit(1)
+                if model.otherSenders.isEmpty {
+                    from.accessibilityLabel("From \(model.draft.fromName), \(model.draft.fromAddress)")
+                } else {
+                    // Several accounts can send: the line is a menu of them.
+                    Menu {
+                        ForEach(model.otherSenders) { account in
+                            Button {
+                                Task { await model.changeSender(to: account.id) }
+                            } label: {
+                                if account.id == model.draft.accountID {
+                                    Label(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)", systemImage: "checkmark")
+                                } else {
+                                    Text(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)")
+                                }
+                            }
+                            .accessibilityIdentifier("from-\(account.id.rawValue)")
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            from
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.faint)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("From \(model.draft.fromName), \(model.draft.fromAddress)")
+                    .accessibilityHint("Chooses the account this goes from")
+                    .accessibilityIdentifier("compose-from")
+                }
+            }
+            field("Subject") {
+                TextField("", text: $model.subject)
+                    .inboxFont(.row)
+                    .accessibilityLabel("Subject")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // What the person writes, first, with the cursor; the quote is under it, apart.
+                    TextEditor(text: $model.body)
+                        .inboxFont(.body)
+                        .scrollContentBackground(.hidden)
+                        .scrollDisabled(true)
+                        .frame(minHeight: 120)
+                        .focused($focus, equals: .body)
+                        .accessibilityLabel("Message")
+                        .accessibilityIdentifier("compose-body")
+                    if !model.draft.attachments.isEmpty { files }
+                    if model.draft.quoted != nil {
+                        Button {
+                            model.showsQuoted.toggle()
+                        } label: {
+                            Text("···")
+                                .font(.system(size: 15, weight: .bold))
+                                .tracking(1)
+                                .foregroundStyle(palette.muted)
+                                .frame(width: 34, height: 20)
+                                .background(palette.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(model.showsQuoted ? "Hide quoted text" : "Show quoted text")
+                        if model.showsQuoted {
+                            // The quoted original, sent after the message as shown here. Editable,
+                            // as upstream's composer lets it be.
+                            TextEditor(text: $model.quoted)
+                                .inboxFont(.body)
+                                .foregroundStyle(palette.muted)
+                                .scrollContentBackground(.hidden)
+                                .scrollDisabled(true)
+                                .padding(.leading, 12)
+                                .overlay(alignment: .leading) { Rectangle().fill(palette.hairline).frame(width: 2) }
+                                .accessibilityLabel("Quoted text")
+                                .accessibilityIdentifier("compose-quote")
+                        }
+                    }
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(palette.page)
+        .safeAreaInset(edge: .bottom, spacing: 0) { tools }
+        .task {
+            // A reply starts in its empty message above the quote, keyboard up; a forward in To.
+            focus = model.initialFocus
+            try? await Task.sleep(for: .milliseconds(400))
+            if focus == nil { focus = model.initialFocus }
+        }
+        .fileImporter(isPresented: pickingFile.projectedValue, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            Task { for url in urls { await addFile(url) } }
+        }
+        .photosPicker(isPresented: pickingPhoto.projectedValue, selection: photo.projectedValue, matching: .any(of: [.images, .videos]))
+        .onChange(of: photo.wrappedValue) { _, item in
+            guard let item else { return }
+            photo.wrappedValue = nil
+            Task { await addPhoto(item) }
+        }
+        .confirmationDialog("", isPresented: askingCancel.projectedValue, titleVisibility: .hidden) {
+            Button("Save draft") { Task { await model.putAway() } }
+            Button("Discard draft", role: .destructive) { Task { await model.discard() } }
+        }
+    }
+
+    /// The files on the draft: a hairline-edged row each, its size, and a way to take it off.
+    private var files: some View {
+        VStack(spacing: 8) {
+            ForEach(model.draft.attachments) { file in
+                HStack(spacing: 10) {
+                    GlyphView(glyph: .clip).foregroundStyle(palette.muted)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(file.name).inboxFont(.row).foregroundStyle(palette.ink).lineLimit(1)
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file))
+                            .inboxFont(.meta).foregroundStyle(palette.faint)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await model.removeAttachment(file.id) }
+                    } label: {
+                        GlyphView(glyph: .close).foregroundStyle(palette.faint).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(file.name)")
+                }
+                .padding(.leading, 12)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 5)
+    }
+
+    private func addFile(_ url: URL) async {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            model.attachFailed("That file couldn't be read.")
+            return
+        }
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        await model.attach(name: url.lastPathComponent, mime: mime, data: data)
+    }
+
+    private func addPhoto(_ item: PhotosPickerItem) async {
+        guard let data = try? await item.loadTransferable(type: Data.self) else {
+            model.attachFailed("That picture couldn't be read.")
+            return
+        }
+        let type = item.supportedContentTypes.first
+        let ext = type?.preferredFilenameExtension ?? "jpg"
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        let kind = type?.conforms(to: .movie) == true ? "Video" : "Photo"
+        await model.attach(name: "\(kind) \(stamp).\(ext)", mime: type?.preferredMIMEType ?? "image/jpeg", data: data)
+    }
+
+    private var band: some View {
+        HStack(spacing: 0) {
+            Button("Cancel") {
+                if model.draft.isEmpty { Task { await model.putAway() } } else { askingCancel.wrappedValue = true }
+            }
+            .inboxFont(.row)
+            .foregroundStyle(palette.ink)
+            .frame(minWidth: 64, minHeight: 44, alignment: .leading)
+            .buttonStyle(.plain)
+            Text(title)
+                .inboxFont(.bandTitle, weight: 600)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            Button {
+                Task { await model.send() }
+            } label: {
+                Text(Words.send)
+                    .inboxFont(.row, weight: 600)
+                    .foregroundStyle(palette.isDark ? palette.ink : palette.page)
+                    .padding(.horizontal, 15)
+                    .frame(minWidth: 64, minHeight: 34)
+                    .background(Capsule().fill(palette.isDark ? palette.raised : palette.ink))
+                    .overlay(Capsule().strokeBorder(palette.isDark ? palette.hairline : .clear, lineWidth: 1))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canSend)
+            .opacity(model.canSend ? 1 : 0.45)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
+    }
+
+    /// .fld: a 58 pt faint label, 10 to the value, 11 above and below, a hairline under.
+    private func field<V: View>(_ label: String, @ViewBuilder value: () -> V) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(label)
+                    .inboxFont(.row)
+                    .foregroundStyle(palette.faint)
+                    .frame(minWidth: 58, alignment: .leading)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+                value()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 11)
+            .frame(minHeight: 44)
+            Hairline()
+        }
+        .padding(.horizontal, 20)
+    }
+
+    /// .tools: a hairline over the attach glyphs, "Draft saved" or what stopped the send.
+    private var tools: some View {
+        VStack(spacing: 0) {
+            Hairline()
+            HStack(spacing: 2) {
+                BandButton(glyph: .clip, label: "Attach a file") { pickingFile.wrappedValue = true }
+                BandButton(glyph: .photo, label: "Attach a photo") { pickingPhoto.wrappedValue = true }
+                if model.attaching { ProgressView().controlSize(.small).padding(.leading, 6) }
+                Spacer(minLength: 8)
+                if let error = model.error {
+                    Text(error)
+                        .inboxFont(.meta)
+                        .foregroundStyle(palette.danger)
+                        .multilineTextAlignment(.trailing)
+                } else if let status = model.statusLine {
+                    Text(status)
+                        .inboxFont(.meta)
+                        .foregroundStyle(palette.faint)
+                }
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 18)
+            .frame(minHeight: 44)
+        }
+        .background(palette.page)
+    }
+}

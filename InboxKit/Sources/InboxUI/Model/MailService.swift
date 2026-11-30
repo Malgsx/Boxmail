@@ -1,0 +1,59 @@
+import Foundation
+
+/// Everything the screens ask of the Mac. The demo implements it (`DemoMailService`); the
+/// integration step adapts the real protocol client to it. All methods are async and may throw
+/// `MailError`, whose message is shown as written.
+public protocol MailService: Sendable {
+    /// Places with counts and the accounts with their labels and states.
+    func directory() async throws -> MailDirectory
+    /// Which Mac, and whether its mail is up to date.
+    func connection() async -> ConnectionState
+    /// One page of a place's list, newest first. `tab` is nil where the place has no tabs.
+    func listPage(place: Place, tab: ListTab?, after cursor: PageCursor?, limit: Int) async throws -> ListPage
+    /// A conversation with its messages, oldest first. Bodies not fetched yet come as `.loading`
+    /// and arrive later through a `.conversation` change.
+    func conversation(_ id: ConversationID) async throws -> Conversation
+    /// Try a message's text again after `.failed`.
+    func reloadBody(_ message: MessageID, in conversation: ConversationID) async throws -> MessageBody
+    func setRead(_ ids: [ConversationID], read: Bool) async throws
+    func setStarred(_ id: ConversationID, starred: Bool) async throws
+    /// Mark done (archive). The token undoes it.
+    func archive(_ id: ConversationID) async throws -> UndoToken
+    /// Delete (to Trash). The token undoes it.
+    func trash(_ id: ConversationID) async throws -> UndoToken
+    func undo(_ token: UndoToken) async throws
+    func search(_ query: String, limit: Int) async throws -> [ListRow]
+    /// A new draft: blank, or a reply or forward of a conversation (to, from, subject and the
+    /// quoted message filled in).
+    func newDraft(_ kind: DraftKind) async throws -> Draft
+    func draft(_ id: DraftID) async throws -> Draft
+    func saveDraft(_ draft: Draft) async throws -> Draft
+    func discardDraft(_ id: DraftID) async throws
+    /// Adds a file or picture to a draft. The draft as it is then.
+    func attach(to draft: Draft, name: String, mime: String, data: Data) async throws -> Draft
+    /// Takes a file off a draft. The draft as it is then.
+    func removeAttachment(_ id: String, from draft: Draft) async throws -> Draft
+    /// Send: the message is held for `SendHold.seconds`, then goes unless `undoSend` comes first.
+    func send(_ draft: Draft) async throws -> OutgoingHold
+    /// Take a held message back; it returns as its draft.
+    func undoSend(_ id: OutgoingID) async throws -> Draft
+    /// Change notices for as long as the stream is held.
+    func changes() async -> AsyncStream<MailChange>
+}
+
+public extension MailService {
+    func attach(to draft: Draft, name: String, mime: String, data: Data) async throws -> Draft {
+        throw MailError("Files can't be added here.")
+    }
+    func removeAttachment(_ id: String, from draft: Draft) async throws -> Draft {
+        throw MailError("Files can't be removed here.")
+    }
+}
+
+/// The most one file may weigh: it travels inside one command to the Mac, base64 inside a 32 MiB
+/// frame (upstream docs/api.md, "Files go up only inside a command"). Base64 makes 3 bytes 4 and
+/// the command's own JSON keeps 64 KiB, so the most is 25,116,672 bytes, not a round 24 MiB.
+public enum AttachLimit {
+    public static let maxBytes = (32 * 1024 * 1024 - 64 * 1024) / 4 * 3
+    public static let tooBig = "That file is too big to send from here. The most is about 24 MB."
+}

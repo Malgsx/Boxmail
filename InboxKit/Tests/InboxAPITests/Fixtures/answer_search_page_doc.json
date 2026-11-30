@@ -1,0 +1,16 @@
+{"answer":{"SearchPage":{
+  "revision":39,"top":2,
+  "hits":[{"row":{"key":{"account":"beta","id":"beta:g:t:1a225846d37001c6"},
+    "facts":{"account":"beta","id":"beta:g:t:1a225846d37001c6","subject":"From the phone",
+      "date":1795925765431,"category":"People","unread":true,"starred":false,
+      "attachment":false,"invite":false,"messages":1,"sender":"alpha Primary",
+      "preview":"Sent from the Night Docs phone against the stand-in.",
+      "sender_address":"alpha@inbox-fixture.invalid","unread_count":1,"draft":false,
+      "basis":"you have written to them","arrived_at":"beta@inbox-fixture.invalid","…":"…"},
+    "participants":"alpha Primary","people":[{"name":"alpha Primary","address":"alpha@inbox-fixture.invalid","me":false,"sender":true}],
+    "lead":"alpha Primary","mailboxes":["beta:g:l:INBOX","beta:g:l:UNREAD"],"fresh":true},
+    "matches":{"subject":[],"sender":[],"participants":[],"preview":[],"addresses":[
+      {"name":"alpha Primary","address":"alpha@inbox-fixture.invalid","ranges":[[12,19]]}],"body":null},
+    "server":false}],
+  "total":10,"more":false,"next":null,"indexing":0,"changed":false,"rejected":[]
+}}}

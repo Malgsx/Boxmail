@@ -1,0 +1,93 @@
+import SwiftUI
+
+/// The one notice (.notice): raised, a hairline edge, radius 13, 16 in from each side, the list
+/// ending above it. Its countdown bar shows only beside Undo. VoiceOver reads it as it appears.
+struct NoticeHost: View {
+    let center: NoticeCenter
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        if let shown = center.current {
+            NoticeView(shown: shown) { Task { await center.undoCurrent() } }
+                .id(shown.id)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .padding(.top, 8)
+                // The list ends above the notice: the page's own colour down to the screen's
+                // foot, so no row shows beside or under it.
+                .frame(maxWidth: .infinity)
+                .background(palette.page.ignoresSafeArea(edges: .bottom))
+                .transaction { $0.animation = nil }
+        }
+    }
+}
+
+struct NoticeView: View {
+    let shown: NoticeQueue.Shown
+    let undo: () -> Void
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 10) {
+            words
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(true)
+            if shown.notice.undo != nil {
+                Button(action: undo) {
+                    VStack(spacing: 3) {
+                        Text(Words.undo).inboxFont(.row, weight: 600).foregroundStyle(palette.ink)
+                        CountdownBar(shown: shown, reduceMotion: reduceMotion)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Words.undo)
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, shown.notice.undo != nil ? 10 : 16)
+        .padding(.vertical, shown.notice.undo != nil ? 1 : 12)
+        .frame(minHeight: 46)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+        .shadow(color: palette.isDark ? .clear : palette.shadow.opacity(0.5), radius: 15, y: 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(shown.notice.spoken)
+        .onAppear {
+            AccessibilityNotification.Announcement(shown.notice.spoken).post()
+        }
+    }
+
+    /// What happened, the conversation a tone back in quotes, wrapping to two lines when there's
+    /// nothing to undo.
+    private var words: some View {
+        let text = Text(shown.notice.text).foregroundStyle(palette.ink)
+        let full = shown.notice.subject.map { text + Text(" “\($0)”").foregroundStyle(palette.muted) } ?? text
+        return full
+            .inboxFont(.row, weight: 500)
+            .lineLimit(shown.notice.undo == nil ? 2 : 1)
+    }
+}
+
+/// The 2 pt bar under Undo, emptying over the notice's time. With Reduce Motion it steps once a
+/// second instead of gliding.
+struct CountdownBar: View {
+    let shown: NoticeQueue.Shown
+    let reduceMotion: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30, paused: false)) { context in
+            GeometryReader { geo in
+                Capsule()
+                    .fill(palette.faint)
+                    .frame(width: geo.size.width * shown.remaining(at: context.date), height: 2)
+            }
+            .frame(height: 2)
+        }
+        .accessibilityHidden(true)
+    }
+}

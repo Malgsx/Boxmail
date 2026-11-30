@@ -1,0 +1,5 @@
+{"command":{"SaveDraft":{
+  "from":null,"id":"9fd59d86-5c8a-4cc6-8d0a-27dd5f834dd5","revision":1,
+  "fields":{"to":["beta@inbox-fixture.invalid"],"cc":[],"bcc":[],
+            "subject":"From the phone",
+            "body":"Sent from the Night Docs phone against the stand-in.\n"}}}}

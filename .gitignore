@@ -1,0 +1,25 @@
+# Build output
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj
+xcuserdata/
+*.xcresult
+*.log
+.DS_Store
+
+# Local-only: a Crypt checkout, test profiles, run logs and scratch
+upstream/
+profiles/
+evidence/
+.lab/
+.dd/
+.rust-build*
+
+# Never commit signing material or secrets
+*.p8
+*.p12
+*.mobileprovision
+*.cer
+.env
+service.json

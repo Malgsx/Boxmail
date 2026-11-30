@@ -1,0 +1,2 @@
+{"Provider":{"kind":"InvalidRequest","status":400,"reason":"pendingMailActions",
+             "domain":"client","retry_after":null}}

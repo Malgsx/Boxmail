@@ -1,0 +1,7 @@
+{"answer":{"Arrivals":{
+  "items":[{"seq":18,"key":{"account":"beta","id":"beta:g:t:1a225846d37001c6"},
+    "message":"beta:g:m:1a225846d37001c6","from":"alpha Primary","address":"alpha@inbox-fixture.invalid",
+    "subject":"From the phone","preview":"Sent from the Night Docs phone against the stand-in.",
+    "arrived_ms":1795925765909,"date_ms":1795925765431}],
+  "last":18
+}}}

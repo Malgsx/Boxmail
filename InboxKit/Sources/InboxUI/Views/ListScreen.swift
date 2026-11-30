@@ -1,0 +1,348 @@
+import SwiftUI
+
+/// All inboxes (or any place): the band, the tabs, day headings and two-line rows, New message.
+struct ListScreen: View {
+    @Bindable var model: InboxModel
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            band
+            if model.place.hasTabs && !model.displayTabs.isEmpty { tabs }
+            StatusLines(model: model)
+            content
+        }
+        .background(palette.page)
+        .overlay(alignment: .bottomTrailing) { NewMessageButton { Task { await model.newMessage() } } }
+        .confirmationDialog(Words.sendFrom, isPresented: $model.choosingSender, titleVisibility: .visible) {
+            ForEach(model.senders) { account in
+                Button(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)") {
+                    Task { await model.newMessage(from: account.id) }
+                }
+                .accessibilityIdentifier("sender-\(account.id.rawValue)")
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.conversation == nil { NoticeHost(center: model.notices) }
+        }
+    }
+
+    /// .band: 48 tall, the folders glyph over the rows' dots, the place's name over the senders.
+    private var band: some View {
+        HStack(spacing: 0) {
+            BandButton(glyph: .menu, label: Words.folders) { model.drawerOpen = true }
+            Text(model.placeName)
+                .inboxFont(.bandTitle, weight: 600)
+                .lineLimit(1)
+                .padding(.leading, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            BandButton(glyph: .search, label: "Search") { model.openSearch() }
+        }
+        .padding(.horizontal, 6)
+        .frame(minHeight: 48)
+    }
+
+    /// .tabs: 22 apart, 20 in; the current is stronger text only; counts quiet and true.
+    private var tabs: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .firstTextBaseline, spacing: 22) {
+                ForEach(model.displayTabs) { t in
+                    Button {
+                        Task { await model.select(tab: t.tab) }
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(t.title)
+                                .inboxFont(.tab, weight: t.isCurrent ? 600 : 500)
+                                .foregroundStyle(t.isCurrent ? palette.ink : palette.faint)
+                            if let n = t.count {
+                                Text(String(n))
+                                    .inboxFont(.tab, tabular: true)
+                                    .foregroundStyle(palette.faint)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(t.count.map { "\(t.title), \($0) unread" } ?? t.title)
+                    .accessibilityAddTraits(t.isCurrent ? [.isSelected] : [])
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    @ViewBuilder private var content: some View {
+        if model.rows.isEmpty {
+            switch model.listState {
+            case .loading:
+                // Nothing in its place while the first page comes (style.md: no loading state).
+                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let why):
+                EmptyLine(text: Words.couldntLoadList, detail: why, action: (Words.tryAgain, { Task { await model.reloadList() } }))
+            case .loaded:
+                EmptyLine(text: model.emptyLine)
+            }
+        } else {
+            RowList(model: model, rows: model.rows, sections: model.sections)
+        }
+    }
+}
+
+/// The rows under their day headings, with swipe to mark done and paging at the end.
+struct RowList: View {
+    @Bindable var model: InboxModel
+    let rows: [ListRow]
+    let sections: [ListSection]
+    var pages = true
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        List {
+            ForEach(sections) { section in
+                Text(section.title)
+                    .inboxFont(.meta)
+                    .foregroundStyle(palette.faint)
+                    .padding(EdgeInsets(top: 12, leading: 20, bottom: 4, trailing: 20))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                    .plainRow(palette)
+                ForEach(section.rows) { row in
+                    rowView(row)
+                }
+            }
+            if pages && model.nextCursor != nil {
+                Color.clear.frame(height: 1)
+                    .plainRow(palette)
+                    .onAppear { Task { await model.loadMore() } }
+            }
+            // The New message button never covers the last row.
+            Color.clear.frame(height: 72).plainRow(palette).accessibilityHidden(true)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(palette.page)
+        .environment(\.defaultMinListRowHeight, 0)
+        .refreshable { await model.reloadList(keepingCount: true) }
+    }
+
+    @ViewBuilder private func rowView(_ row: ListRow) -> some View {
+        let line = Button {
+            Task { await model.open(row) }
+        } label: {
+            ListRowView(row: row, date: model.clock.rowDate(row.date), showsAccount: model.showsAccountLetters)
+        }
+        .buttonStyle(RowButtonStyle())
+        .plainRow(palette)
+        .onAppear {
+            if pages, row.id == rows.last?.id { Task { await model.loadMore() } }
+        }
+        // A draft's row has no actions of its own: it opens the composer, nothing else.
+        if row.draftID == nil {
+            line
+                // Swipe left: a red trash can next to the row; all the way deletes (to Trash,
+                // with Undo). Swipe right marks read or unread. A read-only account offers the
+                // same actions; the model answers with the notice and leaves the row.
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button {
+                        Task { await model.trash(row.id, subject: row.subject) }
+                    } label: {
+                        Label(Words.delete, systemImage: Glyph.trash.rawValue)
+                    }
+                    .tint(.red)
+                    Button {
+                        Task { await model.archive(row.id, subject: row.subject) }
+                    } label: {
+                        Label(Words.done, systemImage: Glyph.archive.rawValue)
+                    }
+                    .tint(palette.muted)
+                }
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button {
+                        Task { await model.setRead(row.id, read: row.unread) }
+                    } label: {
+                        Label(row.unread ? Words.markRead : Words.markUnread,
+                              systemImage: row.unread ? Glyph.envelopeOpen.rawValue : Glyph.allMail.rawValue)
+                    }
+                    .tint(palette.faint)
+                }
+                // A long press previews the conversation with the same actions under it.
+                .contextMenu {
+                    menu(row)
+                } preview: {
+                    ConversationPreview(row: row, service: model.service, clock: model.clock)
+                }
+                // VoiceOver's own list of actions, the swipe's and the menu's.
+                .accessibilityActions {
+                    Button(Words.open) { Task { await model.open(row) } }
+                    if model.canSend(from: row.accountID) {
+                        Button(Words.reply) { Task { await model.reply(to: row.id) } }
+                        Button(Words.replyAll) { Task { await model.replyAll(to: row.id) } }
+                        Button(Words.forward) { Task { await model.forward(row.id) } }
+                    }
+                    Button(row.unread ? Words.markRead : Words.markUnread) { Task { await model.setRead(row.id, read: row.unread) } }
+                    Button(row.starred ? Words.unstar : Words.star) { Task { await model.setStarred(row.id, starred: !row.starred) } }
+                    Button(Words.markDone) { Task { await model.archive(row.id, subject: row.subject) } }
+                    Button(Words.delete) { Task { await model.trash(row.id, subject: row.subject) } }
+                }
+        } else {
+            line
+        }
+    }
+
+    /// The long press's menu: Open, Reply when the account can send, then the changes the
+    /// swipe offers. On a read-only account the changes are still offered; using one shows the
+    /// notice and leaves the row, as the swipe does.
+    @ViewBuilder private func menu(_ row: ListRow) -> some View {
+        Button {
+            Task { await model.open(row) }
+        } label: {
+            Label(Words.open, systemImage: Glyph.envelopeOpen.rawValue)
+        }
+        if model.canSend(from: row.accountID) {
+            Button {
+                Task { await model.reply(to: row.id) }
+            } label: {
+                Label(Words.reply, systemImage: Glyph.reply.rawValue)
+            }
+            Button {
+                Task { await model.replyAll(to: row.id) }
+            } label: {
+                Label(Words.replyAll, systemImage: Glyph.replyAll.rawValue)
+            }
+            Button {
+                Task { await model.forward(row.id) }
+            } label: {
+                Label(Words.forward, systemImage: Glyph.forward.rawValue)
+            }
+        }
+        Button {
+            Task { await model.setRead(row.id, read: row.unread) }
+        } label: {
+            Label(row.unread ? Words.markRead : Words.markUnread,
+                  systemImage: row.unread ? Glyph.envelopeOpen.rawValue : Glyph.allMail.rawValue)
+        }
+        Button {
+            Task { await model.setStarred(row.id, starred: !row.starred) }
+        } label: {
+            Label(row.starred ? Words.unstar : Words.star,
+                  systemImage: row.starred ? Glyph.star.rawValue : Glyph.starFilled.rawValue)
+        }
+        Button {
+            Task { await model.archive(row.id, subject: row.subject) }
+        } label: {
+            Label(Words.markDone, systemImage: Glyph.archive.rawValue)
+        }
+        Button(role: .destructive) {
+            Task { await model.trash(row.id, subject: row.subject) }
+        } label: {
+            Label(Words.delete, systemImage: Glyph.trash.rawValue)
+        }
+    }
+}
+
+extension View {
+    /// A List row with no insets, separators or fill of its own.
+    func plainRow(_ palette: Palette) -> some View {
+        self
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(palette.page)
+    }
+}
+
+/// The offline line and accounts in trouble, one line each under the band.
+struct StatusLines: View {
+    let model: InboxModel
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let line = model.bandLine {
+                Text(line)
+                    .inboxFont(.meta)
+                    .foregroundStyle(palette.muted)
+            }
+            ForEach(model.troubleLines, id: \.account.id) { item in
+                Text("\(item.account.name) · \(item.text)")
+                    .inboxFont(.meta, weight: item.needsPerson ? 500 : 400)
+                    .foregroundStyle(item.needsPerson ? palette.danger : palette.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, (model.bandLine != nil || !model.troubleLines.isEmpty) ? 6 : 0)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// An empty place: one quiet line on the pane's optical centre, nothing else.
+struct EmptyLine: View {
+    let text: String
+    var detail: String?
+    var action: (String, () -> Void)?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Text(text)
+                .inboxFont(.row)
+                .foregroundStyle(palette.muted)
+                .multilineTextAlignment(.center)
+            if let detail {
+                Text(detail)
+                    .inboxFont(.meta)
+                    .foregroundStyle(palette.faint)
+                    .multilineTextAlignment(.center)
+            }
+            if let action {
+                Button(action.0, action: action.1)
+                    .buttonStyle(ChipButtonStyle())
+            }
+            Spacer()
+            Spacer()
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A strong secondary action: the chip (fill, ink words), 44 tall.
+struct ChipButtonStyle: ButtonStyle {
+    @Environment(\.palette) private var palette
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .inboxFont(.row, weight: 600)
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(configuration.isPressed ? palette.selected : palette.fill,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// .fab: 54 round, 20 from the right, the page's colour on ink in light; in dark the primary
+/// is a raised surface with an edge, never the brightest thing on screen.
+struct NewMessageButton: View {
+    let action: () -> Void
+    @Environment(\.palette) private var palette
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 54
+
+    var body: some View {
+        Button(action: action) {
+            GlyphView(glyph: .pen, size: 20)
+                .foregroundStyle(palette.isDark ? palette.ink : palette.page)
+                .frame(width: side, height: side)
+                .background(Circle().fill(palette.isDark ? palette.raised : palette.ink))
+                .overlay(Circle().strokeBorder(palette.isDark ? palette.hairline : .clear, lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 8)
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 20)
+        .padding(.bottom, 2)
+        .accessibilityLabel(Words.newMessage)
+    }
+}

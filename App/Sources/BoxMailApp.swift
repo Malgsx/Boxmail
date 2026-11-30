@@ -1,0 +1,114 @@
+import SwiftUI
+import UIKit
+import InboxUI
+import InboxLive
+
+/// The app: Connect until this iPhone is paired with a Mac, then the mailbox, driven by
+/// `AppSession` over Keychain-backed stores. Everything that decides anything lives in InboxLive;
+/// this file only wires it to SwiftUI.
+@main
+struct BoxMailApp: App {
+    // State<…> stored rather than with the attribute, as InboxUI does: the same to SwiftUI, and it
+    // builds where SwiftUI's @State macro plugin isn't available.
+    private let sessionState: State<AppSession>
+    private let settingsState: State<Bool>
+    @Environment(\.scenePhase) private var scenePhase
+    // Notifications: the device token, and taps and actions (Notifications.swift).
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    private var session: AppSession { sessionState.wrappedValue }
+
+    init() {
+        let session = Self.makeSession()
+        sessionState = State(initialValue: session)
+        settingsState = State(initialValue: false)
+        NotificationCoordinator.shared.install(session: session)
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            ZStack {
+                if session.phase == .starting {
+                    Color(uiColor: .systemBackground).ignoresSafeArea()
+                } else {
+                    InboxRootView(service: session.service,
+                                  scanner: CameraCodeScanner(),
+                                  onPairingLink: { link in
+                                      let problem = await session.pair(link: link)
+                                      // Just paired: the moment to ask about notifications.
+                                      if problem == nil { await NotificationCoordinator.shared.didPair() }
+                                      return problem
+                                  },
+                                  onOpenSettings: { settingsState.wrappedValue = true },
+                                  opener: NotificationCoordinator.shared.opener)
+                        .environment(\.conversationMenuExtras, NotificationCoordinator.shared.menuExtras)
+                        // A new service (paired, signed out, turned away) starts the screens over.
+                        .id(session.generation)
+                        .safeAreaInset(edge: .top) {
+                            if session.phase == .connect, let notice = session.notice {
+                                Text(notice)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 28)
+                                    .padding(.vertical, 8)
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: settingsState.projectedValue) {
+                SettingsSheet(session: session)
+            }
+            .task {
+                await BoxMailApp.launch(session)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                // The service has no push: coming back means catching up; leaving closes the stream.
+                guard phase != .inactive else { return }
+                Task { await session.sceneActive(phase == .active) }
+                // Notifications may have been turned on or off in iPhone Settings meanwhile.
+                if phase == .active { Task { await NotificationCoordinator.shared.sessionChanged() } }
+            }
+            .onChange(of: session.generation) { _, _ in
+                Task { await NotificationCoordinator.shared.sessionChanged() }
+            }
+        }
+    }
+
+    /// Where the device key and session live: this app's own Keychain items.
+    static var keychainService: String {
+        (Bundle.main.bundleIdentifier ?? "boxmail") + ".session"
+    }
+
+    static func makeSession() -> AppSession {
+        #if DEBUG
+        let options = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments,
+                                          environment: ProcessInfo.processInfo.environment)
+        let stores: AuthStores = options.ephemeral ? .inMemory() : .keychain(service: keychainService)
+        #else
+        let stores = AuthStores.keychain(service: keychainService)
+        #endif
+        return AppSession(stores: stores, deviceName: UIDevice.current.name)
+    }
+
+    static func launch(_ session: AppSession) async {
+        #if DEBUG
+        // UI tests: -BoxMailDemo [scenario], -BoxMailPairingLink <url>, -BoxMailEphemeral
+        // (or BOXMAIL_DEMO, BOXMAIL_PAIRING_LINK, BOXMAIL_EPHEMERAL). See LaunchOptions.
+        let options = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments,
+                                          environment: ProcessInfo.processInfo.environment)
+        if let demo = options.demo {
+            session.showDemo(demo)
+            return
+        }
+        await NotificationCoordinator.shared.restoreOnce { await session.restore() }
+        if let link = options.pairingLink, session.phase == .connect {
+            _ = await session.pair(link: link)
+        }
+        #else
+        await NotificationCoordinator.shared.restoreOnce { await session.restore() }
+        #endif
+        await NotificationCoordinator.shared.sessionChanged()
+    }
+}

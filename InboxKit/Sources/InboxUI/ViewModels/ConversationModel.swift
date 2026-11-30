@@ -1,0 +1,174 @@
+import Foundation
+import Observation
+
+/// One open conversation: its messages, which are unfolded, and its actions.
+@MainActor @Observable
+public final class ConversationModel {
+    public let id: ConversationID
+    public private(set) var conversation: Conversation?
+    public private(set) var state: LoadState = .loading
+    public private(set) var unfolded: Set<MessageID> = []
+    /// HTML messages the person asked to see as plain text ("Show plain text").
+    public private(set) var plainShown: Set<MessageID> = []
+    /// Messages whose remote images the person asked for ("Show"). Nothing is remembered past
+    /// this conversation; a sender trusted on the Mac shows its images by itself.
+    public private(set) var imagesShown: Set<MessageID> = []
+    /// A tapped link waiting for the person to confirm where it goes.
+    public var pendingLink: MailLink?
+    /// Formatted messages' measured heights, by message, width and whether images show, so a
+    /// message scrolled away and back keeps its place.
+    @ObservationIgnored private var htmlHeights: [String: Double] = [:]
+    /// Cleaned documents, made once per message, appearance and Show.
+    @ObservationIgnored private var preparedHTML: [String: ReaderHTML.Prepared] = [:]
+    /// What was unread when it opened: "New" and what shows in full stay put while it's read.
+    @ObservationIgnored private var unreadAtOpen: Set<MessageID>?
+    @ObservationIgnored let service: any MailService
+    @ObservationIgnored weak var parent: InboxModel?
+
+    init(id: ConversationID, service: any MailService, parent: InboxModel?) {
+        self.id = id
+        self.service = service
+        self.parent = parent
+    }
+
+    public func load() async {
+        do {
+            let c = try await service.conversation(id)
+            if unreadAtOpen == nil { unreadAtOpen = Set(c.messages.filter(\.unread).map(\.id)) }
+            conversation = c
+            state = .loaded
+        } catch {
+            if conversation == nil { state = .failed(InboxModel.sentence(error)) }
+        }
+    }
+
+    /// The messages as they stood when opened (unread as it was then).
+    private var asOpened: [Message] {
+        guard let messages = conversation?.messages else { return [] }
+        guard let unread = unreadAtOpen else { return messages }
+        return messages.map { var m = $0; m.unread = unread.contains(m.id); return m }
+    }
+
+    public var openMessages: Set<MessageID> { ConversationRules.openMessages(asOpened, unfolded: unfolded) }
+
+    public var firstNewIndex: Int? { ConversationRules.firstNewIndex(asOpened) }
+
+    public var scrollAnchor: MessageID? { ConversationRules.scrollAnchor(asOpened) }
+
+    /// The messages as the reader shows them (newest on top, or oldest first).
+    public func displayed(newestFirst: Bool) -> [Message] {
+        ConversationRules.displayed(conversation?.messages ?? [], newestFirst: newestFirst)
+    }
+
+    /// Where "New" goes in that order.
+    public func firstNewIndex(newestFirst: Bool) -> Int? { ConversationRules.firstNewIndex(asOpened, newestFirst: newestFirst) }
+
+    /// Where it opens in that order (nil: at the top).
+    public func scrollAnchor(newestFirst: Bool) -> MessageID? { ConversationRules.scrollAnchor(asOpened, newestFirst: newestFirst) }
+
+    /// Whether a message shows its formatted HTML (it has some, and plain text wasn't asked for).
+    public func showsFormatted(_ message: Message) -> Bool {
+        message.html != nil && !plainShown.contains(message.id)
+    }
+
+    /// "Show plain text" / "Show formatted message".
+    public func togglePlain(_ message: MessageID) {
+        if plainShown.contains(message) { plainShown.remove(message) } else { plainShown.insert(message) }
+    }
+
+    /// "Images hidden · Show": this message's remote images, https only.
+    public func showImages(_ message: MessageID) {
+        imagesShown.insert(message)
+    }
+
+    public func imagesShown(for message: Message) -> Bool {
+        imagesShown.contains(message.id) || message.html?.imagesAllowed == true
+    }
+
+    /// A formatted message's cleaned document (nil when it has no HTML).
+    public func prepared(_ message: Message, dark: Bool) -> ReaderHTML.Prepared? {
+        guard let html = message.html else { return nil }
+        let images = imagesShown(for: message)
+        let key = "\(message.id.rawValue)|\(html.source.utf8.count)|\(images)|\(dark)"
+        if let done = preparedHTML[key] { return done }
+        let made = ReaderHTML.prepare(html, showImages: images, dark: dark)
+        if preparedHTML.count > 64 { preparedHTML.removeAll() }
+        preparedHTML[key] = made
+        return made
+    }
+
+    func knownHeight(_ message: MessageID, images: Bool) -> Double? {
+        htmlHeights["\(message.rawValue)|\(images)"]
+    }
+
+    func remember(height: Double?, of message: MessageID, images: Bool) {
+        htmlHeights["\(message.rawValue)|\(images)"] = height
+    }
+
+    /// A link tapped in a formatted message. Web links wait for the person to confirm where they
+    /// really go; a mail link starts a new message here; anything else is never opened.
+    public func linkTapped(_ url: URL, in message: Message) async {
+        let words = message.html.flatMap { MailLink.words(for: url, in: $0.source) }
+        let check = MailLink(url: url, words: words)
+        switch check.opens {
+        case .browser: pendingLink = check
+        case .composer: await parent?.newMessage(mailto: url)
+        case .never: break
+        }
+    }
+
+    public func toggle(_ message: MessageID) {
+        if unfolded.contains(message) { unfolded.remove(message) } else { unfolded.insert(message) }
+    }
+
+    /// Try again on a message that couldn't load: quiet bars, then its text or why not.
+    public func retry(_ message: MessageID) async {
+        setBody(message, .loading(expectedLines: nil))
+        do {
+            let body = try await service.reloadBody(message, in: id)
+            setBody(message, body)
+        } catch {
+            setBody(message, .failed(reason: InboxModel.sentence(error)))
+        }
+    }
+
+    private func setBody(_ message: MessageID, _ body: MessageBody) {
+        guard var c = conversation, let i = c.messages.firstIndex(where: { $0.id == message }) else { return }
+        c.messages[i].body = body
+        conversation = c
+    }
+
+    public var readOnly: Bool { conversation?.readOnly ?? true }
+
+    public func markDone() async {
+        guard let c = conversation else { return }
+        await parent?.archive(c.id, subject: c.subject)
+    }
+
+    public func delete() async {
+        guard let c = conversation else { return }
+        await parent?.trash(c.id, subject: c.subject)
+    }
+
+    public func toggleStar() async {
+        guard var c = conversation, !c.readOnly else { return }
+        c.starred.toggle()
+        conversation = c
+        await parent?.setStarred(c.id, starred: c.starred)
+    }
+
+    /// Mark as unread and go back to the list, as mail apps do.
+    public func markUnread() async {
+        guard let c = conversation, !c.readOnly else { return }
+        await parent?.setRead(c.id, read: false)
+        parent?.closeConversation()
+    }
+
+    /// The conversation as a row, for actions taken from inside it.
+    var asRow: ListRow? {
+        guard let c = conversation else { return nil }
+        return ListRow(id: c.id, accountID: c.accountID, accountLetter: c.accountLetter, senders: "", messageCount: c.messages.count,
+                       subject: c.subject, preview: "", date: c.messages.last?.date ?? .distantPast,
+                       unread: c.messages.contains(where: \.unread), starred: c.starred, readOnly: c.readOnly)
+    }
+}

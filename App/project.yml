@@ -1,0 +1,78 @@
+# Generate the Xcode project with: xcodegen generate (from this folder).
+name: BoxMail
+options:
+  bundleIdPrefix: com.example  # placeholder: set your own prefix
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  InboxKit:
+    path: ../InboxKit
+targets:
+  BoxMail:
+    type: application
+    platform: iOS
+    sources: [Sources, Resources]
+    dependencies:
+      - package: InboxKit
+        product: InboxUI
+      - package: InboxKit
+        product: InboxAPI
+      - package: InboxKit
+        product: InboxAuth
+      - package: InboxKit
+        product: InboxLive
+      - package: InboxKit
+        product: InboxPush
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Box Mail
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: The camera reads the pairing code shown on your Mac.
+        ITSAppUsesNonExemptEncryption: false
+        # Lets a DEBUG build reach a test service on http://127.0.0.1 from the simulator
+        # (-BoxMailPairingLink). A release build can't use it: InboxAuth accepts plain http only
+        # for 127.0.0.1 and only in DEBUG; everything else is https.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.boxmail  # placeholder: set your own bundle id
+        SWIFT_VERSION: "6.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_TEAM: ""  # set your Apple team id here, or in Xcode › Signing & Capabilities
+      # Push notifications: the sandbox for Debug, production for Release (TestFlight). The app ID
+      # needs the Push Notifications capability; automatic signing adds it to the profile.
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: BoxMail-Debug.entitlements
+        Release:
+          CODE_SIGN_ENTITLEMENTS: BoxMail-Release.entitlements
+    scheme:
+      testTargets: [BoxMailUITests]
+      # DEBUG launch options for UI tests and manual runs (InboxLive/LaunchOptions.swift). Tick one
+      # in Edit Scheme › Run › Arguments. The pairing link needs a fresh code from the test Mac.
+      commandLineArguments:
+        "-BoxMailDemo": false
+        "-BoxMailDemo offline": false
+        "-BoxMailEphemeral": false
+        "-BoxMailPairingLink http://127.0.0.1:49790/auth/connect/REPLACE_WITH_CODE": false
+  BoxMailUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: BoxMail
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.boxmail.uitests  # placeholder: set your own bundle id
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_TEAM: ""  # set your Apple team id here, or in Xcode › Signing & Capabilities

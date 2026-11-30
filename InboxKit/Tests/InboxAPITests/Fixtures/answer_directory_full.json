@@ -1,0 +1,543 @@
+{
+ "answer": {
+  "Directory": {
+   "repairing": false,
+   "network": "Metered",
+   "download_anyway": false,
+   "disk_full": false,
+   "damaged": false,
+   "repaired": {
+    "at_ms": 1795925000000,
+    "kind": "rebuilt",
+    "tables": [
+     [
+      "messages",
+      "rebuilt",
+      12
+     ]
+    ],
+    "kept": null,
+    "resync": true,
+    "precious_lost": false
+   },
+   "failed_sign_in": {
+    "at_ms": 1795925000000,
+    "kind": "google",
+    "fault": "consentDenied",
+    "words": "…"
+   },
+   "revision": 31,
+   "accounts": [
+    {
+     "step_check": null,
+     "send_limit": 19088743,
+     "trouble": {
+      "kind": "Offline",
+      "since_ms": 1795925700000,
+      "attempts": 3,
+      "next_attempt_ms": null,
+      "reason": "networkGone"
+     },
+     "google_client": "Personal",
+     "microsoft_registration": null,
+     "client_adoption": null,
+     "old_grant": null,
+     "inventory": {
+      "messages": 3200,
+      "of_about": 41000,
+      "eta": {
+       "seconds": 7200,
+       "messages_left": 37800,
+       "units_left": 756000,
+       "updated_ms": 1795925755000,
+       "measured": true
+      },
+      "paused": "meteredNetwork",
+      "missing_since": null
+     },
+     "repair": {
+      "pending": 0,
+      "active": false
+     },
+     "identities": [
+      {
+       "address": "alpha@inbox-fixture.invalid",
+       "name": "alpha",
+       "default": true,
+       "verified": true,
+       "signature_html": "",
+       "signature": ""
+      }
+     ],
+     "identity_facts": [
+      {
+       "address": "alpha@inbox-fixture.invalid",
+       "unusable": null,
+       "checked_ms": null,
+       "passed": null,
+       "why": null
+      }
+     ],
+     "write_rights": {
+      "read": true,
+      "star": true,
+      "flag_folders": [
+       {
+        "id": "INBOX",
+        "read": true,
+        "star": true
+       }
+      ],
+      "archive": null,
+      "trash": null,
+      "labels": [],
+      "folders": [],
+      "upgrade": false
+     },
+     "backfill": "Partial",
+     "last_checked_ms": 1795925755000,
+     "info": {
+      "id": "alpha",
+      "name": "alpha",
+      "kind": "google",
+      "owner": "alpha",
+      "address": "alpha@inbox-fixture.invalid",
+      "hue": 220,
+      "filing": "labels"
+     },
+     "rights": {
+      "can_send": true,
+      "open": true,
+      "mark": "Remote",
+      "star": "LocalOnly",
+      "archive": "Refused",
+      "trash": "SomethingNew",
+      "remote_writes": true,
+      "server": [
+       "labels"
+      ]
+     },
+     "sync": {
+      "Retry": {
+       "cause": {
+        "RateLimited": 30
+       },
+       "delay": {
+        "secs": 30,
+        "nanos": 500000000
+       }
+      }
+     },
+     "last_synced_ms": null,
+     "prefetch": {
+      "path": "Unmetered",
+      "targets": 0,
+      "ready": 0,
+      "messages": 0,
+      "bytes": 0,
+      "active": false,
+      "capped": false
+     },
+     "pending_changes": 2
+    },
+    {
+     "step_check": null,
+     "send_limit": 19088743,
+     "trouble": {
+      "kind": "Offline",
+      "since_ms": 1795925700000,
+      "attempts": 3,
+      "next_attempt_ms": null,
+      "reason": "networkGone"
+     },
+     "google_client": "Personal",
+     "microsoft_registration": null,
+     "client_adoption": null,
+     "old_grant": null,
+     "inventory": {
+      "messages": 3200,
+      "of_about": 41000,
+      "eta": {
+       "seconds": 7200,
+       "messages_left": 37800,
+       "units_left": 756000,
+       "updated_ms": 1795925755000,
+       "measured": true
+      },
+      "paused": "meteredNetwork",
+      "missing_since": null
+     },
+     "repair": {
+      "pending": 0,
+      "active": false
+     },
+     "identities": [
+      {
+       "address": "beta@inbox-fixture.invalid",
+       "name": "beta",
+       "default": true,
+       "verified": true,
+       "signature_html": "",
+       "signature": ""
+      }
+     ],
+     "identity_facts": [
+      {
+       "address": "beta@inbox-fixture.invalid",
+       "unusable": null,
+       "checked_ms": null,
+       "passed": null,
+       "why": null
+      }
+     ],
+     "write_rights": {
+      "read": true,
+      "star": true,
+      "flag_folders": [
+       {
+        "id": "INBOX",
+        "read": true,
+        "star": true
+       }
+      ],
+      "archive": null,
+      "trash": null,
+      "labels": [],
+      "folders": [],
+      "upgrade": false
+     },
+     "backfill": "Partial",
+     "last_checked_ms": 1795925755000,
+     "info": {
+      "id": "beta",
+      "name": "beta",
+      "kind": "google",
+      "owner": "beta",
+      "address": "beta@inbox-fixture.invalid",
+      "hue": 220,
+      "filing": "labels"
+     },
+     "rights": {
+      "can_send": true,
+      "open": true,
+      "mark": "Remote",
+      "star": "LocalOnly",
+      "archive": "Refused",
+      "trash": "SomethingNew",
+      "remote_writes": true,
+      "server": [
+       "labels"
+      ]
+     },
+     "sync": {
+      "Syncing": {
+       "pages": 3
+      }
+     },
+     "last_synced_ms": null,
+     "prefetch": {
+      "path": "Unmetered",
+      "targets": 0,
+      "ready": 0,
+      "messages": 0,
+      "bytes": 0,
+      "active": false,
+      "capped": false
+     },
+     "pending_changes": 2
+    },
+    {
+     "step_check": null,
+     "send_limit": 19088743,
+     "trouble": {
+      "kind": "Offline",
+      "since_ms": 1795925700000,
+      "attempts": 3,
+      "next_attempt_ms": null,
+      "reason": "networkGone"
+     },
+     "google_client": "Personal",
+     "microsoft_registration": null,
+     "client_adoption": null,
+     "old_grant": null,
+     "inventory": {
+      "messages": 3200,
+      "of_about": 41000,
+      "eta": {
+       "seconds": 7200,
+       "messages_left": 37800,
+       "units_left": 756000,
+       "updated_ms": 1795925755000,
+       "measured": true
+      },
+      "paused": "meteredNetwork",
+      "missing_since": null
+     },
+     "repair": {
+      "pending": 0,
+      "active": false
+     },
+     "identities": [
+      {
+       "address": "gamma@inbox-fixture.invalid",
+       "name": "gamma",
+       "default": true,
+       "verified": true,
+       "signature_html": "",
+       "signature": ""
+      }
+     ],
+     "identity_facts": [
+      {
+       "address": "gamma@inbox-fixture.invalid",
+       "unusable": null,
+       "checked_ms": null,
+       "passed": null,
+       "why": null
+      }
+     ],
+     "write_rights": {
+      "read": true,
+      "star": true,
+      "flag_folders": [
+       {
+        "id": "INBOX",
+        "read": true,
+        "star": true
+       }
+      ],
+      "archive": null,
+      "trash": null,
+      "labels": [],
+      "folders": [],
+      "upgrade": false
+     },
+     "backfill": "Partial",
+     "last_checked_ms": 1795925755000,
+     "info": {
+      "id": "gamma",
+      "name": "gamma",
+      "kind": "google",
+      "owner": "gamma",
+      "address": "gamma@inbox-fixture.invalid",
+      "hue": 220,
+      "filing": "labels"
+     },
+     "rights": {
+      "can_send": true,
+      "open": true,
+      "mark": "Remote",
+      "star": "LocalOnly",
+      "archive": "Refused",
+      "trash": "SomethingNew",
+      "remote_writes": true,
+      "server": [
+       "labels"
+      ]
+     },
+     "sync": "Idle",
+     "last_synced_ms": null,
+     "prefetch": {
+      "path": "Unmetered",
+      "targets": 0,
+      "ready": 0,
+      "messages": 0,
+      "bytes": 0,
+      "active": false,
+      "capped": false
+     },
+     "pending_changes": 2
+    },
+    {
+     "step_check": null,
+     "send_limit": 19088743,
+     "trouble": {
+      "kind": "Offline",
+      "since_ms": 1795925700000,
+      "attempts": 3,
+      "next_attempt_ms": null,
+      "reason": "networkGone"
+     },
+     "google_client": "Personal",
+     "microsoft_registration": null,
+     "client_adoption": null,
+     "old_grant": null,
+     "inventory": {
+      "messages": 3200,
+      "of_about": 41000,
+      "eta": {
+       "seconds": 7200,
+       "messages_left": 37800,
+       "units_left": 756000,
+       "updated_ms": 1795925755000,
+       "measured": true
+      },
+      "paused": "meteredNetwork",
+      "missing_since": null
+     },
+     "repair": {
+      "pending": 0,
+      "active": false
+     },
+     "identities": [
+      {
+       "address": "delta@inbox-fixture.invalid",
+       "name": "delta",
+       "default": true,
+       "verified": true,
+       "signature_html": "",
+       "signature": ""
+      }
+     ],
+     "identity_facts": [
+      {
+       "address": "delta@inbox-fixture.invalid",
+       "unusable": null,
+       "checked_ms": null,
+       "passed": null,
+       "why": null
+      }
+     ],
+     "write_rights": {
+      "read": true,
+      "star": true,
+      "flag_folders": [
+       {
+        "id": "INBOX",
+        "read": true,
+        "star": true
+       }
+      ],
+      "archive": null,
+      "trash": null,
+      "labels": [],
+      "folders": [],
+      "upgrade": false
+     },
+     "backfill": "Partial",
+     "last_checked_ms": 1795925755000,
+     "info": {
+      "id": "delta",
+      "name": "delta",
+      "kind": "google",
+      "owner": "delta",
+      "address": "delta@inbox-fixture.invalid",
+      "hue": 220,
+      "filing": "labels"
+     },
+     "rights": {
+      "can_send": true,
+      "open": true,
+      "mark": "Remote",
+      "star": "LocalOnly",
+      "archive": "Refused",
+      "trash": "SomethingNew",
+      "remote_writes": true,
+      "server": [
+       "labels"
+      ]
+     },
+     "sync": {
+      "Hibernating": {
+       "until_ms": 1
+      }
+     },
+     "last_synced_ms": null,
+     "prefetch": {
+      "path": "Unmetered",
+      "targets": 0,
+      "ready": 0,
+      "messages": 0,
+      "bytes": 0,
+      "active": false,
+      "capped": false
+     },
+     "pending_changes": 2
+    }
+   ],
+   "boxes": [
+    {
+     "account": "alpha",
+     "id": "alpha:g:l:Label_7",
+     "name": "Projects/Inbox app",
+     "role": "label",
+     "count": {
+      "total": 12,
+      "unread": 1
+     },
+     "parent": "alpha:g:l:Label_6",
+     "leaf": "Inbox app",
+     "depth": 1,
+     "hidden": false,
+     "backfill": "Pending",
+     "assigned": false,
+     "suggested_role": null,
+     "color": [
+      "#fb4c2f",
+      "#ffffff"
+     ],
+     "provider": {
+      "total": 40,
+      "unread": 2
+     },
+     "provider_unit": "conversations"
+    },
+    {
+     "account": "alpha",
+     "id": "alpha:g:l:INBOX",
+     "name": "Inbox",
+     "role": "inbox",
+     "count": {
+      "total": 12,
+      "unread": 1
+     },
+     "parent": null,
+     "leaf": "Inbox",
+     "depth": 0,
+     "hidden": false,
+     "backfill": "Complete",
+     "assigned": false,
+     "suggested_role": null,
+     "color": null,
+     "provider": null,
+     "provider_unit": null
+    }
+   ],
+   "unified": [
+    {
+     "account": "",
+     "id": "@inboxes",
+     "name": "Inbox",
+     "role": "inbox",
+     "count": {
+      "total": 12,
+      "unread": 1
+     },
+     "parent": null,
+     "leaf": "Inbox",
+     "depth": 0,
+     "hidden": false,
+     "backfill": "Unknown",
+     "assigned": false,
+     "suggested_role": null,
+     "color": null,
+     "provider": null,
+     "provider_unit": "mixed"
+    }
+   ],
+   "inbox": {
+    "total": 4,
+    "unread": 4
+   },
+   "provider_inbox": {
+    "total": 40,
+    "unread": 3
+   },
+   "provider_starred": null,
+   "starred": {
+    "total": 0,
+    "unread": 0
+   }
+  }
+ }
+}

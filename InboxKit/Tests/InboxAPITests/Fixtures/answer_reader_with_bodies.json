@@ -1,0 +1,18 @@
+{"answer":{"ReaderWithBodies":{
+  "page":{"earlier":null,"failure":null,"failed":0,"ready":1,"start":null,"focus":null,
+    "key":{"account":"alpha","id":"alpha:g:t:1a2258345d000013"},
+    "title":"Fixture letter 3","revision":37,"total":1,
+    "messages":[{"text_cut":null,"from_raw":"beta Alias","text":"Here","from_me":false,
+      "header":{"automated":null,"images_allowed":false,"unsubscribe":null,
+        "problem":null,"arrived_at":"alpha@inbox-fixture.invalid","starred":false,
+        "size_estimate":385,"unread":true,"parts":[{"id":"gpart:","mime":"text/plain",
+        "bytes":43,"attachment":false,"cached":true}],"mailboxes":["alpha:g:l:INBOX","alpha:g:l:UNREAD"],
+        "id":"alpha:g:m:1a2258345d000013","date":1795925689808,
+        "from":{"name":"beta Alias","address":"beta@fixture-alias.invalid"},
+        "to":[{"name":"alpha@inbox-fixture.invalid","address":"alpha@inbox-fixture.invalid"}],
+        "cc":[],"preview":"Body of letter 3, sent by the stand-in.","quoted":null,"invite":null,
+        "attachments":[],"mime":"text/plain","fetchable":true,
+        "text":"Body of letter 3, sent by the stand-in.\r\n\r\n","clipped":false},
+      "content":"Loaded","markup":[],"authenticated_domain":null}],
+    "next":null},"bodies":[["alpha:g:m:1a2258345d000013",null]]
+}}}

@@ -1,0 +1,19 @@
+{"answer":{"View":{
+  "first_ordinal":0,"first_conversation":0,"revision":30,"epoch":0,
+  "clock":{"now_ms":1795925755410,"offset_s":-18000,"zone":"System","hour12":false},
+  "title":"alpha inbox","rows_total":3,"count":{"total":3,"unread":3},
+  "rows":[{"Thread":{
+    "key":{"account":"alpha","id":"alpha:g:t:1a2258345d000013"},
+    "facts":{"account":"alpha","id":"alpha:g:t:1a2258345d000013",
+      "subject":"Fixture letter 3","date":1795925689808,"category":"People",
+      "unread":true,"starred":false,"attachment":false,"invite":false,
+      "messages":1,"sender":"beta Alias","preview":"Body of letter 3, sent by the stand-in.",
+      "sender_address":"beta@fixture-alias.invalid","unread_count":1,
+      "draft":false,"basis":"no sign it was sent in bulk",
+      "arrived_at":"alpha@inbox-fixture.invalid","…":"…"},
+    "participants":"beta Alias","people":[{"name":"beta Alias","address":"beta@fixture-alias.invalid","me":false,"sender":true}],
+    "lead":"beta Alias","mailboxes":["alpha:g:l:INBOX","alpha:g:l:UNREAD"],"fresh":true}}],
+  "next":null,
+  "sections":[{"id":"important","name":"Important","count":{"total":3,"unread":3}}],
+  "tabs":[{"id":"important","name":"Important","unread":3}],"active_tab":"important"
+}}}

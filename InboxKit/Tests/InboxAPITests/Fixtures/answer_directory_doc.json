@@ -1,0 +1,13 @@
+{"answer":{"Directory":{
+  "repairing":false,"network":"Unknown","download_anyway":false,"disk_full":false,
+  "damaged":false,"repaired":null,"failed_sign_in":null,"revision":30,
+  "accounts":[{"info":{"id":"alpha","name":"alpha","kind":"google","owner":"alpha",
+    "address":"alpha@inbox-fixture.invalid","hue":220.0,"filing":"labels"},
+    "inventory":{"messages":5,"of_about":5,"eta":null,"paused":null},
+    "rights":{"can_send":true,"open":true,"mark":"Remote","remote_writes":true,"server":[]},"…":"…"}],
+  "boxes":[{"account":"alpha","id":"alpha:g:l:INBOX","name":"Inbox","role":"inbox",
+    "count":{"total":3,"unread":3},"parent":null,"leaf":"Inbox","depth":0,"…":"…"}],
+  "unified":[{"account":"","id":"@inboxes","name":"Inbox","role":"inbox",
+    "count":{"total":4,"unread":4},"parent":null,"leaf":"Inbox","depth":0,"…":"…"}],
+  "inbox":{"total":4,"unread":4},"provider_inbox":null,"provider_starred":null,"starred":{"total":0,"unread":0}
+}}}

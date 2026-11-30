@@ -1,0 +1,5 @@
+{"command":{"View":{
+  "preset":"runway",
+  "route":{"scope":{"Mailbox":"alpha:g:l:INBOX"},"stack":null,"all":false,
+           "tab":null,"more":false,"open":[]},
+  "epoch":0,"after":null,"limit":20,"at_revision":null}}}
