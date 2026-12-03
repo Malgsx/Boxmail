@@ -29,7 +29,7 @@ struct ComposeSheet: View {
             band
             field("To") {
                 HStack(spacing: 8) {
-                    addressField("To", text: $model.toText)
+                    AddressField(label: "To", model: model, text: \.toText)
                         .focused($focus, equals: .to)
                     if !model.showsCopies {
                         Button("Cc/Bcc") { model.showsCopies = true }
@@ -44,8 +44,8 @@ struct ComposeSheet: View {
                 }
             }
             if model.showsCopies {
-                field("Cc") { addressField("Cc", text: $model.ccText) }
-                field("Bcc") { addressField("Bcc", text: $model.bccText) }
+                field("Cc") { AddressField(label: "Cc", model: model, text: \.ccText) }
+                field("Bcc") { AddressField(label: "Bcc", model: model, text: \.bccText) }
             }
             field("From") {
                 let from = (Text(model.draft.fromName).foregroundStyle(palette.ink)
@@ -247,18 +247,6 @@ struct ComposeSheet: View {
     }
 
     /// .fld: a 58 pt faint label, 10 to the value, 11 above and below, a hairline under.
-    private func addressField(_ label: String, text: Binding<String>) -> some View {
-        TextField("", text: text)
-            .inboxFont(.row)
-            .accessibilityLabel(label)
-            .accessibilityIdentifier("compose-\(label.lowercased())")
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .keyboardType(.emailAddress)
-            .autocorrectionDisabled()
-            #endif
-    }
-
     private func field<V: View>(_ label: String, @ViewBuilder value: () -> V) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -303,5 +291,25 @@ struct ComposeSheet: View {
             .frame(minHeight: 44)
         }
         .background(palette.page)
+    }
+}
+
+/// One address line (To, Cc, Bcc), a view of its own: a key typed redraws this field and
+/// nothing else of the sheet.
+struct AddressField: View {
+    let label: String
+    @Bindable var model: ComposeModel
+    let text: ReferenceWritableKeyPath<ComposeModel, String>
+
+    var body: some View {
+        TextField("", text: Binding(get: { model[keyPath: text] }, set: { model[keyPath: text] = $0 }))
+            .inboxFont(.row)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("compose-\(label.lowercased())")
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.emailAddress)
+            .autocorrectionDisabled()
+            #endif
     }
 }

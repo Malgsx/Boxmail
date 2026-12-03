@@ -12,21 +12,30 @@ struct FoldersDrawer: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
+                let side = min(width, geo.size.width - 48)
                 palette.scrim
                     .ignoresSafeArea()
+                    .opacity(model.drawerOpen ? 1 : 0)
                     .onTapGesture { model.drawerOpen = false }
                     .accessibilityHidden(true)
                 panel
-                    .frame(width: min(width, geo.size.width - 48))
-                    .background(palette.raised.ignoresSafeArea())
-                    .overlay(alignment: .trailing) {
-                        Rectangle().fill(palette.hairline).frame(width: 1).ignoresSafeArea()
-                    }
-                    .shadow(color: .black.opacity(palette.isDark ? 0 : 0.12), radius: 25, x: 20)
+                    .frame(width: side)
+                    .background { drawerSurface.ignoresSafeArea() }
+                    .shadow(color: .black.opacity(palette.isDark || !model.drawerOpen ? 0 : 0.12), radius: 25, x: 20)
+                    .offset(x: model.drawerOpen ? 0 : -(side + 60))
             }
         }
-        .accessibilityAddTraits(.isModal)
+        .accessibilityAddTraits(model.drawerOpen ? .isModal : [])
         .accessibilityAction(.escape) { model.drawerOpen = false }
+    }
+
+    /// The drawer's surface: glass where the system has it, else the raised fill and its edge.
+    @ViewBuilder private var drawerSurface: some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: Rectangle())
+        } else {
+            palette.raised.overlay(alignment: .trailing) { Rectangle().fill(palette.hairline).frame(width: 1) }
+        }
     }
 
     private var panel: some View {

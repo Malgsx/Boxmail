@@ -60,12 +60,14 @@ public struct InboxRootView: View {
     }
 }
 
-/// The list with what lies over it: a conversation, search, the drawer, the reply sheet. Nothing
-/// moves between them (style.md: no motion between places, the drawer included).
+/// The list with what lies over it: a conversation, search, the drawer, the reply sheet. A
+/// conversation slides in from the trailing edge, the drawer from the leading one, search fades;
+/// with Reduce Motion nothing moves.
 struct MailboxView: View {
     @Bindable var model: InboxModel
     let onSettings: () -> Void
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -76,18 +78,26 @@ struct MailboxView: View {
                 ConversationScreen(model: conversation, inbox: model)
                     .edgeSwipeBack { model.closeConversation() }
                     .accessibilityHidden(model.drawerOpen)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(1)
             }
             if model.searching && model.conversation == nil {
                 SearchScreen(model: model)
                     .edgeSwipeBack { model.closeSearch() }
+                    .transition(.opacity)
+                    .zIndex(2)
             }
-            if model.drawerOpen {
-                FoldersDrawer(model: model, onSettings: onSettings)
-                    .swipeClosesDrawer { model.drawerOpen = false }
-            }
+            // Always there, off the leading edge while closed, so it can slide.
+            FoldersDrawer(model: model, onSettings: onSettings)
+                .swipeClosesDrawer { model.drawerOpen = false }
+                .allowsHitTesting(model.drawerOpen)
+                .accessibilityHidden(!model.drawerOpen)
+                .zIndex(3)
         }
         .background(palette.page)
-        .transaction { $0.animation = nil }
+        .animation(Motion.place(reduceMotion), value: model.conversation?.id)
+        .animation(Motion.fade(reduceMotion), value: model.searching)
+        .animation(Motion.drawer(reduceMotion), value: model.drawerOpen)
         .sheet(isPresented: Binding(
             get: { model.compose != nil },
             set: { shown in

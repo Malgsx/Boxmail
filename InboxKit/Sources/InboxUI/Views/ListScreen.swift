@@ -4,6 +4,7 @@ import SwiftUI
 struct ListScreen: View {
     @Bindable var model: InboxModel
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,6 +18,7 @@ struct ListScreen: View {
             content
         }
         .background(palette.page)
+        .animation(Motion.rows(reduceMotion), value: model.selection != nil)
         .overlay(alignment: .bottomTrailing) {
             if model.selection == nil {
                 NewMessageButton { Task { await model.newMessage() } }
@@ -179,6 +181,7 @@ struct RowList: View {
     let sections: [ListSection]
     var pages = true
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         List {
@@ -209,6 +212,8 @@ struct RowList: View {
         .background(palette.page)
         .environment(\.defaultMinListRowHeight, 0)
         .refreshable { await model.reloadList(keepingCount: true) }
+        // Rows leave and come back (archive, delete, move, Undo) with the list closing over them.
+        .animation(Motion.rows(reduceMotion), value: rows.map(\.id))
     }
 
     @ViewBuilder private func rowView(_ row: ListRow) -> some View {
@@ -436,8 +441,26 @@ struct ChipButtonStyle: ButtonStyle {
             .foregroundStyle(palette.ink)
             .padding(.horizontal, 16)
             .frame(minHeight: 44)
-            .background(configuration.isPressed ? palette.selected : palette.fill,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .glass(in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                   fallback: configuration.isPressed ? palette.selected : palette.fill, interactive: true)
+    }
+}
+
+/// The New message button's surface: interactive glass where the system has it; before that
+/// the page's colour on ink in light, a raised surface with an edge in dark.
+struct FabSurface: ViewModifier {
+    @Environment(\.palette) private var palette
+    static var usesGlass: Bool { if #available(iOS 26.0, macOS 26.0, *) { true } else { false } }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content
+                .background(Circle().fill(palette.isDark ? palette.raised : palette.ink))
+                .overlay(Circle().strokeBorder(palette.isDark ? palette.hairline : .clear, lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 8)
+        }
     }
 }
 
@@ -451,11 +474,9 @@ struct NewMessageButton: View {
     var body: some View {
         Button(action: action) {
             GlyphView(glyph: .pen, size: 20)
-                .foregroundStyle(palette.isDark ? palette.ink : palette.page)
+                .foregroundStyle(FabSurface.usesGlass || palette.isDark ? palette.ink : palette.page)
                 .frame(width: side, height: side)
-                .background(Circle().fill(palette.isDark ? palette.raised : palette.ink))
-                .overlay(Circle().strokeBorder(palette.isDark ? palette.hairline : .clear, lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 10, y: 8)
+                .modifier(FabSurface())
         }
         .buttonStyle(.plain)
         .padding(.trailing, 20)

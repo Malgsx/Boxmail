@@ -16,8 +16,23 @@ struct NoticeHost: View {
                 // The list ends above the notice: the page's own colour down to the screen's
                 // foot, so no row shows beside or under it.
                 .frame(maxWidth: .infinity)
-                .background(palette.page.ignoresSafeArea(edges: .bottom))
-                .transaction { $0.animation = nil }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// The notice's surface: glass where the system has it, else raised with a hairline edge.
+struct NoticeSurface: ViewModifier {
+    @Environment(\.palette) private var palette
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+                .shadow(color: palette.isDark ? .clear : palette.shadow.opacity(0.5), radius: 15, y: 12)
         }
     }
 }
@@ -51,9 +66,7 @@ struct NoticeView: View {
         .padding(.trailing, shown.notice.undo != nil ? 10 : 16)
         .padding(.vertical, shown.notice.undo != nil ? 1 : 12)
         .frame(minHeight: 46)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
-        .shadow(color: palette.isDark ? .clear : palette.shadow.opacity(0.5), radius: 15, y: 12)
+        .modifier(NoticeSurface())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(shown.notice.spoken)
         .onAppear {

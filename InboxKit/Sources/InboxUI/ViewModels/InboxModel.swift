@@ -530,6 +530,7 @@ public final class InboxModel {
     /// with files isn't moved.
     func changeSender(of model: ComposeModel, to account: AccountID) async {
         guard compose === model, model.draft.accountID != account else { return }
+        model.commitTyped()
         guard model.draft.attachments.isEmpty else { model.failed(Words.changeSenderWithFiles); return }
         do {
             var fresh = try await service.newDraft(.newFrom(account))
@@ -602,6 +603,7 @@ public final class InboxModel {
     /// The sheet put away: what was written is kept as a draft ("Draft saved"); an empty one goes.
     public func putAway(_ model: ComposeModel) async {
         guard compose === model else { return }
+        model.commitTyped()
         dismissCompose()
         let untouched = model.draft.to.isEmpty && model.draft.attachments.isEmpty
             && Signature.isOnly(model.draft.body, signature: signature(model.draft.accountID))
@@ -620,6 +622,7 @@ public final class InboxModel {
     /// Discard draft: gone, with Undo while its notice lasts.
     public func discard(_ model: ComposeModel) async {
         guard compose === model else { return }
+        model.commitTyped()
         dismissCompose()
         discarded[model.draft.id] = model.draft
         try? await service.discardDraft(model.draft.id)

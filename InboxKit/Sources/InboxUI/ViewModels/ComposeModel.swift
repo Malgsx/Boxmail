@@ -45,19 +45,49 @@ public final class ComposeModel: Identifiable {
     /// The field keeps exactly what was typed (a comma or space just typed stays, and the cursor
     /// with it); the addresses are read out of it. Writing the tidied list back on every key
     /// fought the keyboard.
+    ///
+    /// A key typed changes only the field's own text. The draft takes the addresses a moment
+    /// after the typing pauses (`commitTyped`), and before anything reads it (save, send, put
+    /// away): changing the draft on every key redrew the whole sheet under the keyboard.
     public var toText: String {
         get { toTyped }
-        set { toTyped = newValue; edit { $0.to = Self.addresses(newValue) } }
+        set {
+            toTyped = newValue
+            let has = !Self.addresses(newValue).isEmpty
+            if has != hasRecipient { hasRecipient = has }
+            scheduleCommit()
+        }
     }
 
     public var ccText: String {
         get { ccTyped }
-        set { ccTyped = newValue; edit { $0.cc = Self.addresses(newValue) } }
+        set { ccTyped = newValue; scheduleCommit() }
     }
 
     public var bccText: String {
         get { bccTyped }
-        set { bccTyped = newValue; edit { $0.bcc = Self.addresses(newValue) } }
+        set { bccTyped = newValue; scheduleCommit() }
+    }
+
+    /// Whether To names anyone, as typed (Send follows it at once).
+    public private(set) var hasRecipient = false
+    @ObservationIgnored private var commitTask: Task<Void, Never>?
+
+    private func scheduleCommit() {
+        commitTask?.cancel()
+        commitTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self?.commitTyped()
+        }
+    }
+
+    /// The draft takes what the address fields say now.
+    public func commitTyped() {
+        commitTask?.cancel()
+        let (to, cc, bcc) = (Self.addresses(toTyped), Self.addresses(ccTyped), Self.addresses(bccTyped))
+        guard to != draft.to || cc != draft.cc || bcc != draft.bcc else { return }
+        edit { $0.to = to; $0.cc = cc; $0.bcc = bcc }
     }
 
     /// Cc and Bcc show once asked for, or when the draft already has someone there (a reply all).
@@ -76,6 +106,7 @@ public final class ComposeModel: Identifiable {
         toTyped = draft.to.joined(separator: ", ")
         ccTyped = draft.cc.joined(separator: ", ")
         bccTyped = draft.bcc.joined(separator: ", ")
+        hasRecipient = !draft.to.isEmpty
         if !draft.cc.isEmpty || !draft.bcc.isEmpty { showsCopies = true }
     }
 
@@ -100,7 +131,7 @@ public final class ComposeModel: Identifiable {
     /// it has someone to go to; a new message nowhere until the person picks.
     public var initialFocus: ComposeFocus? { ComposeFocus.initial(for: draft) }
 
-    public var canSend: Bool { !draft.to.isEmpty && !sending }
+    public var canSend: Bool { hasRecipient && !sending }
 
     /// The small words beside the attach glyphs.
     public var statusLine: String? { saveState == .saved ? Words.draftSaved : nil }
@@ -126,6 +157,7 @@ public final class ComposeModel: Identifiable {
 
     /// Save now (the debounce calls this; so may tests).
     public func saveNow() async {
+        commitTyped()
         guard !draft.isEmpty else { return }
         saveState = .saving
         let snapshot = draft
@@ -143,6 +175,7 @@ public final class ComposeModel: Identifiable {
     /// Adds a file or picture: the typed text is saved first, so nothing is lost if this fails.
     public func attach(name: String, mime: String, data: Data) async {
         guard data.count <= AttachLimit.maxBytes else { error = AttachLimit.tooBig; return }
+        commitTyped()
         saveTask?.cancel()
         attaching = true
         error = nil
@@ -198,6 +231,7 @@ public final class ComposeModel: Identifiable {
     }
 
     public func send() async {
+        commitTyped()
         guard canSend else { return }
         saveTask?.cancel()
         sending = true

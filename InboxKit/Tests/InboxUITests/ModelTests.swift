@@ -243,9 +243,13 @@ func model(_ scenario: DemoMailService.Scenario = .standard, time: TestTime = Te
         #expect(!compose.showsCopies)
         compose.toText = "ana@x.example, "
         #expect(compose.toText == "ana@x.example, ")
-        #expect(compose.draft.to == ["ana@x.example"])
+        // A key typed leaves the draft alone until the typing pauses; Send follows at once.
+        #expect(compose.draft.to.isEmpty)
+        #expect(compose.canSend)
         compose.ccText = "sasha@y.example; lee@z.example"
         compose.bccText = "me@x.example"
+        compose.commitTyped()
+        #expect(compose.draft.to == ["ana@x.example"])
         #expect(compose.draft.cc == ["sasha@y.example", "lee@z.example"])
         await compose.saveNow()
         let saved = try await m.service.draft(compose.draft.id)
@@ -400,6 +404,7 @@ func model(_ scenario: DemoMailService.Scenario = .standard, time: TestTime = Te
         await m.newMessage()
         let compose = m.compose!
         compose.toText = "ana@x.example, sasha@y.example"
+        compose.commitTyped()
         #expect(compose.draft.to == ["ana@x.example", "sasha@y.example"])
         compose.body = "Hi"
         await compose.saveNow()
