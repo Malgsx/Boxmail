@@ -422,6 +422,8 @@ enum LiveMap {
         var ui = UIDraft(id: LiveID.draft(d.id), replyTo: replyTo, accountID: LiveID.account(d.account), fromName: fromName,
                          fromAddress: address, to: d.fields.to, subject: d.fields.subject, body: parts.body,
                          quoted: parts.quote)
+        ui.cc = d.fields.cc
+        ui.bcc = d.fields.bcc
         ui.attachments = d.attachments.map { DraftFile(id: $0.id, name: $0.name, byteCount: Int(clamping: $0.size)) }
         return ui
     }

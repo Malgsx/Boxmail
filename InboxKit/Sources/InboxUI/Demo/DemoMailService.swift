@@ -449,7 +449,7 @@ public actor DemoMailService: MailService {
     public func attach(to draft: Draft, name: String, mime: String, data: Data) async throws -> Draft {
         await pause()
         var d = drafts[draft.id] ?? draft
-        d.to = draft.to; d.subject = draft.subject; d.body = draft.body; d.quoted = draft.quoted
+        d.to = draft.to; d.cc = draft.cc; d.bcc = draft.bcc; d.subject = draft.subject; d.body = draft.body; d.quoted = draft.quoted
         d.attachments.append(DraftFile(id: UUID().uuidString, name: name, byteCount: data.count))
         drafts[d.id] = d
         return d

@@ -58,3 +58,52 @@ extension View {
         modifier(EdgeSwipeBack(back: back))
     }
 }
+
+/// A sideways pull that opens or closes the folders drawer: from the leading edge to open it
+/// (the list stays where it is; the drawer appears as the pull ends), anywhere on the open
+/// drawer towards the leading edge to close it.
+struct DrawerSwipe: ViewModifier {
+    enum Way { case open, close }
+    let way: Way
+    let enabled: Bool
+    let act: () -> Void
+    @Environment(\.layoutDirection) private var direction
+
+    /// Whether a pull that ended here closes the drawer.
+    static func closes(translation: CGFloat, predicted: CGFloat) -> Bool {
+        translation < -60 || (translation < -24 && predicted < -160)
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { geo in
+            let rtl = direction == .rightToLeft
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .local).onEnded { value in
+                    guard enabled else { return }
+                    let sign: CGFloat = rtl ? -1 : 1
+                    let x = value.translation.width * sign
+                    guard abs(value.translation.height) < max(60, abs(x)) else { return }
+                    switch way {
+                    case .open:
+                        guard EdgeSwipeBack.begins(atEdge: value.startLocation.x, width: geo.size.width, rtl: rtl) else { return }
+                        if x > 60 || (x > 24 && value.predictedEndTranslation.width * sign > 160) { act() }
+                    case .close:
+                        if Self.closes(translation: x, predicted: value.predictedEndTranslation.width * sign) { act() }
+                    }
+                }
+            )
+        }
+    }
+}
+
+extension View {
+    /// Pull from the left edge to open the folders drawer.
+    func edgeSwipeOpensDrawer(enabled: Bool = true, _ open: @escaping () -> Void) -> some View {
+        modifier(DrawerSwipe(way: .open, enabled: enabled, act: open))
+    }
+
+    /// Pull the open drawer back towards the left edge to close it.
+    func swipeClosesDrawer(_ close: @escaping () -> Void) -> some View {
+        modifier(DrawerSwipe(way: .close, enabled: true, act: close))
+    }
+}

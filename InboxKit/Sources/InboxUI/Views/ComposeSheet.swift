@@ -28,15 +28,24 @@ struct ComposeSheet: View {
         VStack(spacing: 0) {
             band
             field("To") {
-                TextField("", text: $model.toText)
-                    .inboxFont(.row)
-                    .focused($focus, equals: .to)
-                    .accessibilityLabel("To")
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.emailAddress)
-                    .autocorrectionDisabled()
-                    #endif
+                HStack(spacing: 8) {
+                    addressField("To", text: $model.toText)
+                        .focused($focus, equals: .to)
+                    if !model.showsCopies {
+                        Button("Cc/Bcc") { model.showsCopies = true }
+                            .inboxFont(.meta, weight: 500)
+                            .foregroundStyle(palette.faint)
+                            .buttonStyle(.plain)
+                            .frame(minHeight: 22)
+                            .contentShape(Rectangle())
+                            .accessibilityLabel("Add Cc and Bcc")
+                            .accessibilityIdentifier("compose-show-copies")
+                    }
+                }
+            }
+            if model.showsCopies {
+                field("Cc") { addressField("Cc", text: $model.ccText) }
+                field("Bcc") { addressField("Bcc", text: $model.bccText) }
             }
             field("From") {
                 let from = (Text(model.draft.fromName).foregroundStyle(palette.ink)
@@ -238,6 +247,18 @@ struct ComposeSheet: View {
     }
 
     /// .fld: a 58 pt faint label, 10 to the value, 11 above and below, a hairline under.
+    private func addressField(_ label: String, text: Binding<String>) -> some View {
+        TextField("", text: text)
+            .inboxFont(.row)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("compose-\(label.lowercased())")
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.emailAddress)
+            .autocorrectionDisabled()
+            #endif
+    }
+
     private func field<V: View>(_ label: String, @ViewBuilder value: () -> V) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {

@@ -372,6 +372,8 @@ public struct Draft: Identifiable, Sendable, Hashable {
     public var fromName: String
     public var fromAddress: String
     public var to: [String]
+    public var cc: [String] = []
+    public var bcc: [String] = []
     public var subject: String
     public var body: String
     /// What the person writes: never the quote.
@@ -395,7 +397,7 @@ public struct Draft: Identifiable, Sendable, Hashable {
         self.quoted = quoted
     }
 
-    public var isEmpty: Bool { to.isEmpty && attachments.isEmpty && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public var isEmpty: Bool { to.isEmpty && cc.isEmpty && bcc.isEmpty && attachments.isEmpty && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// The message's text as it goes: the person's words, a blank line, the quote.
     public var messageText: String { DraftText.join(body: body, quote: quoted) }

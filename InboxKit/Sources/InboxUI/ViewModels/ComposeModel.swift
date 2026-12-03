@@ -37,12 +37,46 @@ public final class ComposeModel: Identifiable {
         self.saveState = saved ? .saved : .unsaved
         self.hasSaved = saved
         self.saveDelay = saveDelay
+        showTyped()
     }
 
     /// "To" as typed: names or addresses, separated by commas.
+    ///
+    /// The field keeps exactly what was typed (a comma or space just typed stays, and the cursor
+    /// with it); the addresses are read out of it. Writing the tidied list back on every key
+    /// fought the keyboard.
     public var toText: String {
-        get { draft.to.joined(separator: ", ") }
-        set { edit { $0.to = newValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } } }
+        get { toTyped }
+        set { toTyped = newValue; edit { $0.to = Self.addresses(newValue) } }
+    }
+
+    public var ccText: String {
+        get { ccTyped }
+        set { ccTyped = newValue; edit { $0.cc = Self.addresses(newValue) } }
+    }
+
+    public var bccText: String {
+        get { bccTyped }
+        set { bccTyped = newValue; edit { $0.bcc = Self.addresses(newValue) } }
+    }
+
+    /// Cc and Bcc show once asked for, or when the draft already has someone there (a reply all).
+    public var showsCopies = false
+
+    private var toTyped = ""
+    private var ccTyped = ""
+    private var bccTyped = ""
+
+    static func addresses(_ typed: String) -> [String] {
+        typed.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    private func showTyped() {
+        toTyped = draft.to.joined(separator: ", ")
+        ccTyped = draft.cc.joined(separator: ", ")
+        bccTyped = draft.bcc.joined(separator: ", ")
+        if !draft.cc.isEmpty || !draft.bcc.isEmpty { showsCopies = true }
     }
 
     public var subject: String {
@@ -120,7 +154,7 @@ public final class ComposeModel: Identifiable {
             let after = try await service.attach(to: snapshot, name: name, mime: mime, data: data)
             draft.attachments = after.attachments
             hasSaved = true
-            if draft.to == snapshot.to && draft.subject == snapshot.subject && draft.body == snapshot.body {
+            if draft.to == snapshot.to && draft.cc == snapshot.cc && draft.bcc == snapshot.bcc && draft.subject == snapshot.subject && draft.body == snapshot.body {
                 saveState = .saved
             }
         } catch let e as MailError {
@@ -156,6 +190,7 @@ public final class ComposeModel: Identifiable {
     /// The same words on another account's draft; kept as the person types from here on.
     func replaceDraft(with fresh: Draft) {
         draft = fresh
+        showTyped()
         error = nil
         hasSaved = false
         saveState = .unsaved

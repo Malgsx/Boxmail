@@ -535,6 +535,8 @@ public final class InboxModel {
             var fresh = try await service.newDraft(.newFrom(account))
             let old = model.draft
             fresh.to = old.to
+            fresh.cc = old.cc
+            fresh.bcc = old.bcc
             fresh.subject = old.subject
             fresh.body = Signature.replacing(old.body, old: signature(old.accountID), new: signature(account))
             fresh.quoted = old.quoted

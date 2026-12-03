@@ -935,6 +935,8 @@ public actor LiveMailService: MailService {
         guard let known = drafts[id] else { throw MailError("This draft isn't here anymore.") }
         var fields = known.fields
         fields.to = draft.to
+        fields.cc = draft.cc
+        fields.bcc = draft.bcc
         fields.subject = draft.subject
         fields.body = draft.body
         let quote = draft.quoted ?? ""

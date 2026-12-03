@@ -233,6 +233,30 @@ func model(_ scenario: DemoMailService.Scenario = .standard, time: TestTime = Te
         #expect(Signature.starting("", signature: "") == "")
     }
 
+    /// The address fields keep what was typed (a trailing comma or space isn't taken back), and
+    /// Cc and Bcc are saved with the draft.
+    @Test func addressFieldsKeepWhatWasTypedAndCopiesAreSaved() async throws {
+        let m = model()
+        await m.start()
+        await m.newMessage()
+        let compose = try #require(m.compose)
+        #expect(!compose.showsCopies)
+        compose.toText = "ana@x.example, "
+        #expect(compose.toText == "ana@x.example, ")
+        #expect(compose.draft.to == ["ana@x.example"])
+        compose.ccText = "sasha@y.example; lee@z.example"
+        compose.bccText = "me@x.example"
+        #expect(compose.draft.cc == ["sasha@y.example", "lee@z.example"])
+        await compose.saveNow()
+        let saved = try await m.service.draft(compose.draft.id)
+        #expect(saved.cc == ["sasha@y.example", "lee@z.example"])
+        #expect(saved.bcc == ["me@x.example"])
+        await m.putAway(compose)
+        await m.openDraft(saved.id)
+        #expect(m.compose?.showsCopies == true)
+        #expect(m.compose?.ccText == "sasha@y.example, lee@z.example")
+    }
+
     /// Reply follows the account's sending, not whether its mail may be changed.
     @Test func replyFollowsSendingNotWriting() async {
         let m = model()

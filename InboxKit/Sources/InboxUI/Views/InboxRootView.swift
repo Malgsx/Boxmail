@@ -70,6 +70,7 @@ struct MailboxView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             ListScreen(model: model)
+                .edgeSwipeOpensDrawer(enabled: model.selection == nil && !model.drawerOpen) { model.drawerOpen = true }
                 .accessibilityHidden(model.conversation != nil || model.searching || model.drawerOpen)
             if let conversation = model.conversation {
                 ConversationScreen(model: conversation, inbox: model)
@@ -82,6 +83,7 @@ struct MailboxView: View {
             }
             if model.drawerOpen {
                 FoldersDrawer(model: model, onSettings: onSettings)
+                    .swipeClosesDrawer { model.drawerOpen = false }
             }
         }
         .background(palette.page)
