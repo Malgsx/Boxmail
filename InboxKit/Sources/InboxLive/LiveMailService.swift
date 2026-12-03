@@ -507,7 +507,10 @@ public actor LiveMailService: MailService {
         case .inbox(let a): account = LiveID.account(a)
         default: account = nil
         }
-        return options.pinnedLabels.compactMap { id in
+        // The app's own pins, then the ones the person chose on this iPhone (PinnedLabels).
+        var ids = options.pinnedLabels
+        for id in PinnedLabels.current() where !ids.contains(id) { ids.append(id) }
+        return ids.compactMap { id in
             guard let b = directory.boxes.first(where: { $0.id.rawValue == id }), account == nil || b.account == account else { return nil }
             let unsettled = directory.accounts.first { $0.id == b.account }.map(LiveMap.climbing) ?? false
             let name = b.leaf.trimmingCharacters(in: .whitespaces).isEmpty ? b.name : b.leaf

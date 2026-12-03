@@ -117,6 +117,16 @@ struct FoldersDrawer: View {
             }
         }
         .background(current ? palette.fill : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        // A long press pins the folder as a tab at the top of the inbox, or takes it off.
+        .contextMenu {
+            let pinned = PinnedLabels.contains(row.label.id)
+            Button {
+                PinnedLabels.toggle(row.label.id)
+                Task { await model.reloadList(keepingCount: true) }
+            } label: {
+                Label(pinned ? PinnedLabels.unpin : PinnedLabels.pin, systemImage: pinned ? "pin.slash" : "pin")
+            }
+        }
     }
 
     /// A section's heading that folds the whole section.

@@ -98,6 +98,10 @@ struct BoxMailApp: App {
         if let chosen = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[DefaultSender.key] as? String {
             DefaultSender.set(chosen.isEmpty ? nil : AccountID(chosen))
         }
+        // The same for `-BoxMail.pinnedLabels ID,ID`: the folders shown as tabs at the top.
+        if let pins = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[PinnedLabels.key] as? String {
+            PinnedLabels.set(pins.split(separator: ",").map(String.init))
+        }
         #if DEBUG
         // UI tests: -BoxMailDemo [scenario], -BoxMailPairingLink <url>, -BoxMailEphemeral
         // (or BOXMAIL_DEMO, BOXMAIL_PAIRING_LINK, BOXMAIL_EPHEMERAL). See LaunchOptions.
