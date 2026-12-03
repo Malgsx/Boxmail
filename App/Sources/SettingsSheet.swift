@@ -15,6 +15,7 @@ struct SettingsSheet: View {
     private let newName = State(initialValue: "")
     private let renameProblem = State<String?>(initialValue: nil)
     private let newestFirst = AppStorage(wrappedValue: MessageOrder.defaultValue, MessageOrder.key)
+    private let defaultSender = AppStorage(wrappedValue: "", DefaultSender.key)
 
     init(session: AppSession) {
         self.session = session
@@ -61,6 +62,31 @@ struct SettingsSheet: View {
                 Section("This iPhone") {
                     LabeledContent("Name", value: session.deviceName)
                     Toggle(MessageOrder.title, isOn: newestFirst.projectedValue)
+                    let senders = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
+                    if senders.count > 1 {
+                        Picker(DefaultSender.title, selection: defaultSender.projectedValue) {
+                            Text(DefaultSender.ask).tag("")
+                            ForEach(senders) { account in
+                                Text(account.address.isEmpty ? account.name : account.address).tag(account.id.rawValue)
+                            }
+                        }
+                        .accessibilityIdentifier("default-sender")
+                    }
+                }
+                let signers = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
+                if !signers.isEmpty {
+                    Section {
+                        ForEach(signers) { account in
+                            NavigationLink(account.address.isEmpty ? account.name : account.address) {
+                                SignatureEditor(account: account)
+                            }
+                            .accessibilityIdentifier("signature-\(account.id.rawValue)")
+                        }
+                    } header: {
+                        Text(Signature.title)
+                    } footer: {
+                        Text("Added under what you write in new messages, replies and forwards from that account.")
+                    }
                 }
                 if let notice = session.notice {
                     Section {
@@ -145,6 +171,31 @@ private struct AcknowledgementsView: View {
             }
         }
         .navigationTitle("Acknowledgements")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One account's signature: plain lines, kept on this iPhone.
+struct SignatureEditor: View {
+    let account: Account
+    private let text: AppStorage<String>
+
+    init(account: Account) {
+        self.account = account
+        text = AppStorage(wrappedValue: "", Signature.key(account.id))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: text.projectedValue)
+                    .frame(minHeight: 160)
+                    .accessibilityIdentifier("signature-text")
+            } footer: {
+                Text("Leave it empty for no signature.")
+            }
+        }
+        .navigationTitle(account.address.isEmpty ? account.name : account.address)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

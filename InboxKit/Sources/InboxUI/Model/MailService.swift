@@ -21,6 +21,8 @@ public protocol MailService: Sendable {
     func archive(_ id: ConversationID) async throws -> UndoToken
     /// Delete (to Trash). The token undoes it.
     func trash(_ id: ConversationID) async throws -> UndoToken
+    /// File under a label (a folder): out of where it is, into it. The token undoes it.
+    func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken
     func undo(_ token: UndoToken) async throws
     func search(_ query: String, limit: Int) async throws -> [ListRow]
     /// A new draft: blank, or a reply or forward of a conversation (to, from, subject and the
@@ -42,6 +44,9 @@ public protocol MailService: Sendable {
 }
 
 public extension MailService {
+    func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken {
+        throw MailError(Words.cantMove)
+    }
     func attach(to draft: Draft, name: String, mime: String, data: Data) async throws -> Draft {
         throw MailError("Files can't be added here.")
     }

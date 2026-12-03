@@ -16,6 +16,22 @@ public enum Words {
     public static let done = "Done"
     public static let delete = "Delete"
     public static let deleted = "Deleted"
+    static let archive = "Archive"
+    static let moveTo = "Move to"
+    static let move = "Move"
+    static let moved = "Moved"
+    static let cantMove = "Mail can't be moved here."
+    static func movedTo(_ name: String) -> String { "Moved to \(name)" }
+    static let archived = "Archived"
+    static let select = "Select"
+    static func selected(_ count: Int) -> String { "\(count) selected" }
+    static func bulkResult(_ action: String, count: Int, unchanged: Int, failed: Int) -> String {
+        var parts: [String] = []
+        if count > 0 { parts.append("\(action) \(count == 1 ? "1 conversation" : "\(count) conversations")") }
+        if failed > 0 { parts.append("\(failed) failed") }
+        if unchanged > 0 { parts.append("\(unchanged) already up to date") }
+        return parts.joined(separator: " · ")
+    }
     public static let star = "Star"
     public static let unstar = "Unstar"
     public static let open = "Open"

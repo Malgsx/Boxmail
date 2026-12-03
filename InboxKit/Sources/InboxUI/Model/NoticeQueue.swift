@@ -4,6 +4,8 @@ import Foundation
 public enum NoticeUndo: Sendable, Hashable {
     /// An archive or delete; lives in the history with no deadline.
     case action(UndoToken)
+    /// All successful changes from one selection, undone together.
+    case batch([UndoToken])
     /// A message in its hold; lives only until its hold ends.
     case send(OutgoingID)
     /// A discarded draft; lives only as long as its notice would.
@@ -12,7 +14,7 @@ public enum NoticeUndo: Sendable, Hashable {
     /// Undos that live only in their notice move into the history with a deadline.
     var livesOnlyInNotice: Bool {
         switch self {
-        case .action: false
+        case .action, .batch: false
         case .send, .discardedDraft: true
         }
     }

@@ -37,6 +37,71 @@ func model(_ scenario: DemoMailService.Scenario = .standard, time: TestTime = Te
         #expect(Set(m.rows.map(\.id)).count == 20)
     }
 
+    @Test func selectionSurvivesPagingAndClearsWhenChangingTabs() async throws {
+        let m = model()
+        await m.start()
+        let first = try #require(m.rows.first { !$0.readOnly })
+        m.beginSelection(with: first)
+        await m.loadMore()
+        let second = try #require(m.rows.dropFirst(10).first { !$0.readOnly })
+        m.toggleSelection(of: second)
+        #expect(m.selection == [first.id, second.id])
+        await m.select(tab: .other)
+        #expect(m.selection == nil)
+    }
+
+    /// Move to a label: the row leaves the inbox, shows under the label, and Undo brings it back.
+    @Test func moveFilesUnderALabelAndUndoReturnsIt() async throws {
+        let m = model()
+        await m.start()
+        let lunch = try #require(m.rows.first { $0.subject == "Lunch?" })
+        let target = try #require(m.moveTargets(for: lunch.accountID).first)
+        await m.move(lunch.id, to: target, subject: lunch.subject)
+        #expect(!m.rows.contains { $0.id == lunch.id })
+        #expect(m.notices.current?.notice.text == "Moved to \(target.name)")
+        let filed = try await m.service.listPage(place: .label(lunch.accountID, target.id), tab: nil, after: nil, limit: 50)
+        #expect(filed.rows.contains { $0.id == lunch.id })
+        await m.notices.undoCurrent()
+        #expect(m.rows.contains { $0.id == lunch.id })
+    }
+
+    /// A selection of one account's mail can be moved together, with one Undo; across accounts
+    /// no folder is offered.
+    @Test func bulkMoveAndUndo() async throws {
+        let m = model()
+        await m.start()
+        let work = m.rows.filter { $0.accountID == DemoData.work && !$0.readOnly }
+        let (a, b) = (try #require(work.first), try #require(work.dropFirst().first))
+        m.beginSelection(with: a)
+        m.toggleSelection(of: b)
+        let target = try #require(m.selectionMoveTargets.first)
+        await m.applySelection(.move(target))
+        #expect(m.selection == nil)
+        #expect(!m.rows.contains { $0.id == a.id || $0.id == b.id })
+        await m.notices.undoCurrent()
+        #expect(m.rows.contains { $0.id == a.id } && m.rows.contains { $0.id == b.id })
+        let other = try #require(m.rows.first { $0.accountID != DemoData.work && !$0.readOnly })
+        m.beginSelection(with: a)
+        m.toggleSelection(of: other)
+        #expect(m.selectionMoveTargets.isEmpty)
+    }
+
+    @Test func bulkDeleteAndUndoRefreshSearchResults() async throws {
+        let m = model()
+        await m.start()
+        m.openSearch()
+        m.searchQuery = "Lunch?"
+        m.searchChanged(debounce: .zero)
+        await m.searchSettled()
+        let lunch = try #require(m.searchResults?.first { $0.subject == "Lunch?" })
+        m.beginSelection(with: lunch)
+        await m.applySelection(.delete)
+        #expect(m.selection == nil)
+        #expect(m.searchResults?.contains { $0.id == lunch.id } == false)
+        await m.notices.undoCurrent()
+        #expect(m.searchResults?.contains { $0.id == lunch.id } == true)
+    }
+
     @Test func archiveRemovesTheRowAndOffersUndo() async {
         let m = model()
         await m.start()
@@ -125,6 +190,47 @@ func model(_ scenario: DemoMailService.Scenario = .standard, time: TestTime = Te
         await compose.saveNow()
         let drafts = try? await m.service.listPage(place: .drafts, tab: nil, after: nil, limit: 10)
         #expect(drafts?.rows.first { $0.draftID == compose.draft.id }?.accountID == DemoData.family)
+    }
+
+    /// A default sender set in Settings: New message starts from it without asking; one that
+    /// can't send (or is gone) is ignored and the person is asked.
+    @Test func defaultSenderWritesWithoutAsking() async {
+        let m = InboxModel(service: demo(.twoSenders), pageSize: 10, clock: { gbClock(now: fixedNow) }, now: { fixedNow },
+                           preferredSender: { DemoData.family })
+        await m.start()
+        await m.newMessage()
+        #expect(!m.choosingSender)
+        #expect(m.compose?.draft.accountID == DemoData.family)
+        let gone = InboxModel(service: demo(.twoSenders), pageSize: 10, clock: { gbClock(now: fixedNow) }, now: { fixedNow },
+                              preferredSender: { AccountID("gone") })
+        await gone.start()
+        await gone.newMessage()
+        #expect(gone.choosingSender)
+        #expect(gone.compose == nil)
+    }
+
+    /// An account's signature starts its new messages and replies, follows a change of sender,
+    /// and alone doesn't make a draft worth keeping.
+    @Test func signatureStartsDraftsAndFollowsTheSender() async throws {
+        let sigs = [DemoData.work: "Jordan\nWork", DemoData.family: "J."]
+        let m = InboxModel(service: demo(.twoSenders), pageSize: 10, clock: { gbClock(now: fixedNow) }, now: { fixedNow },
+                           preferredSender: { DemoData.work }, signature: { sigs[$0] ?? "" })
+        await m.start()
+        await m.newMessage()
+        let compose = try #require(m.compose)
+        #expect(compose.draft.body == "\n\nJordan\nWork")
+        compose.body = "Hello there\n\nJordan\nWork"
+        await m.changeSender(of: compose, to: DemoData.family)
+        #expect(compose.draft.accountID == DemoData.family)
+        #expect(compose.draft.body == "Hello there\n\nJ.")
+        await m.discard(compose)
+        await m.newMessage()
+        await m.putAway(try #require(m.compose))
+        #expect(m.notices.current?.notice.text != Words.draftSaved)
+        let lunch = try #require(m.rows.first { $0.subject == "Lunch?" })
+        await m.reply(to: lunch.id)
+        #expect(m.compose?.draft.body == "\n\nJordan\nWork")
+        #expect(Signature.starting("", signature: "") == "")
     }
 
     /// Reply follows the account's sending, not whether its mail may be changed.

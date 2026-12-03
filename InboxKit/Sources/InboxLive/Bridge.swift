@@ -59,14 +59,14 @@ enum LiveID {
     static func box(_ label: LabelID) -> BoxID { BoxID(label.rawValue) }
 
     /// An archive or delete's undo: the operation, or nothing to undo (`NoChange`).
-    static func undo(_ op: OperationID?) -> UndoToken { UndoToken(op.map { "op:\($0.rawValue)" } ?? "none") }
+    static func undo(_ op: OperationID?) -> UndoToken { op.map { UndoToken("op:\($0.rawValue)") } ?? .noChange }
     static func operation(_ token: UndoToken) -> OperationID? {
         guard token.rawValue.hasPrefix("op:"), let n = Int64(token.rawValue.dropFirst(3)) else { return nil }
         return OperationID(n)
     }
 
     /// The demo mail's undo (`Act` → `Undo`), kept apart from an account's (`UndoMail`).
-    static func localUndo(_ op: OperationID?) -> UndoToken { UndoToken(op.map { "act:\($0.rawValue)" } ?? "none") }
+    static func localUndo(_ op: OperationID?) -> UndoToken { op.map { UndoToken("act:\($0.rawValue)") } ?? .noChange }
     static func localOperation(_ token: UndoToken) -> OperationID? {
         guard token.rawValue.hasPrefix("act:"), let n = Int64(token.rawValue.dropFirst(4)) else { return nil }
         return OperationID(n)

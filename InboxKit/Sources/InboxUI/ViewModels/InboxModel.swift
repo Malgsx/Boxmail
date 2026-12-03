@@ -14,6 +14,8 @@ public final class InboxModel {
     public let notices: NoticeCenter
     public private(set) var clock: MailClock
     @ObservationIgnored private let clockSource: @MainActor () -> MailClock
+    @ObservationIgnored private let preferredSender: @MainActor () -> AccountID?
+    @ObservationIgnored private let signature: @MainActor (AccountID) -> String
 
     public private(set) var directory: MailDirectory?
     public private(set) var connection = ConnectionState(macName: nil, status: .connecting)
@@ -24,6 +26,8 @@ public final class InboxModel {
     public private(set) var nextCursor: PageCursor?
     public private(set) var listState: LoadState = .loading
     public private(set) var loadingMore = false
+    private(set) var selection: Set<ConversationID>?
+    private(set) var applyingSelection = false
 
     public var drawerOpen = false
     /// The drawer's folded folders and sections, kept between launches.
@@ -43,12 +47,17 @@ public final class InboxModel {
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var minuteTicker: Task<Void, Never>?
     @ObservationIgnored private var listGeneration = 0
+    @ObservationIgnored private var settledGeneration = 0
     @ObservationIgnored private var discarded: [DraftID: Draft] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
     public init(service: any MailService, pageSize: Int = 25,
                 clock: @escaping @MainActor () -> MailClock = { .current },
-                now: @escaping @MainActor () -> Date = { Date() }) {
+                now: @escaping @MainActor () -> Date = { Date() },
+                preferredSender: @escaping @MainActor () -> AccountID? = { DefaultSender.current() },
+                signature: @escaping @MainActor (AccountID) -> String = { Signature.text(for: $0) }) {
+        self.preferredSender = preferredSender
+        self.signature = signature
         self.service = service
         self.pageSize = pageSize
         self.clockSource = clock
@@ -122,15 +131,25 @@ public final class InboxModel {
         let limit = keepingCount ? max(pageSize, rows.count) : pageSize
         do {
             let page = try await service.listPage(place: place, tab: place.hasTabs ? tab : nil, after: nil, limit: limit)
-            guard generation == listGeneration else { return }
+            guard generation == listGeneration else { await newerReloadSettled(generation); return }
             rows = page.rows
+            if !searching { reconcileSelection(with: rows) }
             nextCursor = page.next
             tabInfos = page.tabs
             listState = .loaded
         } catch {
-            guard generation == listGeneration else { return }
+            guard generation == listGeneration else { await newerReloadSettled(generation); return }
             if !keepingCount { rows = [] }
             listState = .failed(Self.sentence(error))
+        }
+        settledGeneration = generation
+    }
+
+    /// A reload that a newer one overtook returns once that newer one has landed, so whoever
+    /// awaited it (an Undo, a bulk action) sees the list as it now is, not as it was.
+    private func newerReloadSettled(_ generation: Int) async {
+        while settledGeneration < generation, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(5))
         }
     }
 
@@ -153,6 +172,7 @@ public final class InboxModel {
     }
 
     public func select(place: Place) async {
+        cancelSelection()
         drawerOpen = false
         conversation = nil
         searching = false
@@ -166,6 +186,7 @@ public final class InboxModel {
 
     public func select(tab: ListTab) async {
         guard place.hasTabs, tab != self.tab else { return }
+        cancelSelection()
         self.tab = tab
         rows = []
         nextCursor = nil
@@ -226,6 +247,7 @@ public final class InboxModel {
     // MARK: Acting on rows
 
     public func open(_ row: ListRow) async {
+        cancelSelection()
         if let d = row.draftID {
             await openDraft(d)
             return
@@ -239,6 +261,104 @@ public final class InboxModel {
 
     public func closeConversation() {
         conversation = nil
+    }
+
+    enum SelectionAction: Equatable {
+        case archive, delete
+        case move(MailLabel)
+    }
+
+    /// The labels (folders) a conversation of this account can be filed under.
+    func moveTargets(for account: AccountID) -> [MailLabel] {
+        directory?.account(account)?.labels ?? []
+    }
+
+    /// Where the selection can be moved: its account's labels when every selected row is of one
+    /// account; none across accounts (a folder belongs to one).
+    var selectionMoveTargets: [MailLabel] {
+        guard let selected = selection, !selected.isEmpty else { return [] }
+        let visible = searching ? searchResults ?? [] : rows
+        let accounts = Set(visible.filter { selected.contains($0.id) }.map(\.accountID))
+        guard accounts.count == 1, let only = accounts.first else { return [] }
+        return moveTargets(for: only)
+    }
+
+    /// File one conversation under a label: the row leaves, the notice offers Undo.
+    func move(_ id: ConversationID, to label: MailLabel, subject: String) async {
+        await remove(id, subject: subject, text: Words.movedTo(label.name)) { try await self.service.move(id, to: label.id) }
+    }
+
+    func canSelect(_ row: ListRow) -> Bool {
+        row.draftID == nil && !row.readOnly
+    }
+
+    func beginSelection(with row: ListRow) {
+        guard !applyingSelection, canSelect(row) else { return }
+        selection = [row.id]
+    }
+
+    func toggleSelection(of row: ListRow) {
+        guard !applyingSelection, canSelect(row), var selected = selection else { return }
+        if selected.remove(row.id) == nil { selected.insert(row.id) }
+        selection = selected
+    }
+
+    func cancelSelection() {
+        selection = nil
+    }
+
+    private func reconcileSelection(with visibleRows: [ListRow]) {
+        selection?.formIntersection(visibleRows.filter { canSelect($0) }.map(\.id))
+    }
+
+    func applySelection(_ action: SelectionAction) async {
+        guard !applyingSelection, let selected = selection, !selected.isEmpty else { return }
+        let visibleRows = searching ? searchResults ?? [] : rows
+        let targets = visibleRows.filter { selected.contains($0.id) && canSelect($0) }
+        guard !targets.isEmpty else { return }
+        applyingSelection = true
+        defer { applyingSelection = false }
+
+        var tokens: [UndoToken] = []
+        var unchanged = 0
+        var failed = Set<ConversationID>()
+        var failure: String?
+        for row in targets {
+            do {
+                let token = switch action {
+                case .archive: try await service.archive(row.id)
+                case .delete: try await service.trash(row.id)
+                case .move(let label): try await service.move(row.id, to: label.id)
+                }
+                if token == .noChange { unchanged += 1 }
+                else { tokens.append(token) }
+            } catch {
+                failed.insert(row.id)
+                failure = failure ?? Self.sentence(error)
+            }
+        }
+
+        if selection != nil { selection = failed.isEmpty ? nil : failed }
+        await refreshAfterSelectionChange()
+        if tokens.isEmpty && unchanged == 0 {
+            if let failure { notices.post(Notice(failure)) }
+        } else {
+            let verb: String = switch action {
+            case .archive: Words.archived
+            case .delete: Words.deleted
+            case .move(let label): "\(Words.moved) to \(label.name):"
+            }
+            notices.post(Notice(Words.bulkResult(verb, count: tokens.count, unchanged: unchanged, failed: failed.count),
+                                undo: tokens.isEmpty ? nil : .batch(tokens)))
+        }
+    }
+
+    private func refreshAfterSelectionChange() async {
+        await reloadList(keepingCount: true)
+        if searching {
+            refreshSearch(debounce: .zero)
+            await searchSettled()
+        }
     }
 
     private func updateRow(_ id: ConversationID, _ change: (inout ListRow) -> Void) {
@@ -333,6 +453,17 @@ public final class InboxModel {
             } catch {
                 notices.post(Notice(Self.sentence(error), origin: .external))
             }
+        case .batch(let tokens):
+            var failure: String?
+            for token in tokens.reversed() {
+                do {
+                    try await service.undo(token)
+                } catch {
+                    failure = failure ?? Self.sentence(error)
+                }
+            }
+            await refreshAfterSelectionChange()
+            if let failure { notices.post(Notice(failure, origin: .external)) }
         case .send(let id):
             do {
                 let draft = try await service.undoSend(id)
@@ -357,10 +488,16 @@ public final class InboxModel {
     /// "Send from": asked before a new message when more than one account can send.
     public var choosingSender = false
 
-    /// A new message. With two or more accounts that can send, the person says which first
-    /// (`choosingSender`, then `newMessage(from:)`); with one, or none known, the Mac's pick.
+    /// A new message. With two or more accounts that can send, it starts from the default the
+    /// person set (`DefaultSender`), else they say which first (`choosingSender`, then
+    /// `newMessage(from:)`); with one, or none known, the Mac's pick.
     public func newMessage() async {
         if senders.count > 1 {
+            // The person's own default (Settings), while that account can still send.
+            if let preferred = preferredSender(), senders.contains(where: { $0.id == preferred }) {
+                await newMessage(from: preferred)
+                return
+            }
             choosingSender = true
             return
         }
@@ -399,7 +536,7 @@ public final class InboxModel {
             let old = model.draft
             fresh.to = old.to
             fresh.subject = old.subject
-            fresh.body = old.body
+            fresh.body = Signature.replacing(old.body, old: signature(old.accountID), new: signature(account))
             fresh.quoted = old.quoted
             let hadSaved = model.hasSaved
             model.replaceDraft(with: fresh)
@@ -423,6 +560,7 @@ public final class InboxModel {
                 if !fill.subject.isEmpty { draft.subject = fill.subject }
                 if !fill.body.isEmpty { draft.body = fill.body }
             }
+            draft.body = Signature.starting(draft.body, signature: signature(draft.accountID))
             presentCompose(ComposeModel(draft: draft, service: service, parent: self))
         } catch {
             notices.post(Notice(Self.sentence(error)))
@@ -463,7 +601,9 @@ public final class InboxModel {
     public func putAway(_ model: ComposeModel) async {
         guard compose === model else { return }
         dismissCompose()
-        if model.draft.isEmpty {
+        let untouched = model.draft.to.isEmpty && model.draft.attachments.isEmpty
+            && Signature.isOnly(model.draft.body, signature: signature(model.draft.accountID))
+        if model.draft.isEmpty || untouched {
             if model.hasSaved { try? await service.discardDraft(model.draft.id) }
             return
         }
@@ -487,11 +627,13 @@ public final class InboxModel {
     // MARK: Search
 
     public func openSearch() {
+        cancelSelection()
         searching = true
         drawerOpen = false
     }
 
     public func closeSearch() {
+        cancelSelection()
         searching = false
         searchQuery = ""
         searchResults = nil
@@ -500,6 +642,11 @@ public final class InboxModel {
 
     /// Search as the person types, a moment after they pause.
     public func searchChanged(debounce: Duration = .milliseconds(250)) {
+        cancelSelection()
+        refreshSearch(debounce: debounce)
+    }
+
+    private func refreshSearch(debounce: Duration) {
         searchTask?.cancel()
         let query = searchQuery
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else {
@@ -512,6 +659,7 @@ public final class InboxModel {
             let found = (try? await self.service.search(query, limit: 50)) ?? []
             guard !Task.isCancelled, self.searchQuery == query else { return }
             self.searchResults = found
+            self.reconcileSelection(with: found)
         }
     }
 

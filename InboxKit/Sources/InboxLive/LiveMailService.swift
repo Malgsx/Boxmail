@@ -726,6 +726,14 @@ public actor LiveMailService: MailService {
         }
     }
 
+    public func move(_ id: InboxUI.ConversationID, to label: LabelID) async throws -> UndoToken {
+        try await guarded {
+            let done = try await submit(id, .move(collection: LiveID.box(label).rawValue))
+            enqueue(.directory)
+            return done.token
+        }
+    }
+
     public func undo(_ token: UndoToken) async throws {
         try await guarded {
             if let op = LiveID.operation(token) {

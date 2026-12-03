@@ -7,13 +7,21 @@ struct ListScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            band
-            if model.place.hasTabs && !model.displayTabs.isEmpty { tabs }
+            if let selection = model.selection {
+                SelectionBand(model: model, count: selection.count)
+            } else {
+                band
+                if model.place.hasTabs && !model.displayTabs.isEmpty { tabs }
+            }
             StatusLines(model: model)
             content
         }
         .background(palette.page)
-        .overlay(alignment: .bottomTrailing) { NewMessageButton { Task { await model.newMessage() } } }
+        .overlay(alignment: .bottomTrailing) {
+            if model.selection == nil {
+                NewMessageButton { Task { await model.newMessage() } }
+            }
+        }
         .confirmationDialog(Words.sendFrom, isPresented: $model.choosingSender, titleVisibility: .visible) {
             ForEach(model.senders) { account in
                 Button(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)") {
@@ -23,8 +31,11 @@ struct ListScreen: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if model.conversation == nil { NoticeHost(center: model.notices) }
+            if model.conversation == nil && !model.searching {
+                SelectionFooter(model: model)
+            }
         }
+        .accessibilityAction(.escape) { model.cancelSelection() }
     }
 
     /// .band: 48 tall, the folders glyph over the rows' dots, the place's name over the senders.
@@ -91,6 +102,76 @@ struct ListScreen: View {
     }
 }
 
+struct SelectionBand: View {
+    let model: InboxModel
+    let count: Int
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(Words.selected(count))
+                .inboxFont(.bandTitle, weight: 600)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("selection-count")
+            Button(Words.cancel) { model.cancelSelection() }
+                .inboxFont(.row, weight: 600)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("cancel-selection")
+                .disabled(model.applyingSelection)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(palette.ink)
+        .padding(.horizontal, 20)
+        .frame(minHeight: 48)
+    }
+}
+
+struct SelectionFooter: View {
+    let model: InboxModel
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let selection = model.selection {
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await model.applySelection(.archive) }
+                    } label: {
+                        Label(Words.archive, systemImage: Glyph.archive.rawValue)
+                    }
+                    .accessibilityIdentifier("archive-selection")
+                    let targets = model.selectionMoveTargets
+                    if !targets.isEmpty {
+                        Menu {
+                            ForEach(targets) { label in
+                                Button(label.name) { Task { await model.applySelection(.move(label)) } }
+                            }
+                        } label: {
+                            Label(Words.move, systemImage: "folder")
+                        }
+                        .accessibilityIdentifier("move-selection")
+                    }
+                    Button(role: .destructive) {
+                        Task { await model.applySelection(.delete) }
+                    } label: {
+                        Label(Words.delete, systemImage: Glyph.trash.rawValue)
+                            .foregroundStyle(palette.danger)
+                    }
+                    .accessibilityIdentifier("delete-selection")
+                }
+                .buttonStyle(ChipButtonStyle())
+                .disabled(selection.isEmpty || model.applyingSelection)
+                .opacity(selection.isEmpty || model.applyingSelection ? 0.5 : 1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(palette.page.ignoresSafeArea(edges: .bottom))
+            }
+            NoticeHost(center: model.notices)
+        }
+    }
+}
+
 /// The rows under their day headings, with swipe to mark done and paging at the end.
 struct RowList: View {
     @Bindable var model: InboxModel
@@ -119,7 +200,9 @@ struct RowList: View {
                     .onAppear { Task { await model.loadMore() } }
             }
             // The New message button never covers the last row.
-            Color.clear.frame(height: 72).plainRow(palette).accessibilityHidden(true)
+            if model.selection == nil {
+                Color.clear.frame(height: 72).plainRow(palette).accessibilityHidden(true)
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -129,10 +212,17 @@ struct RowList: View {
     }
 
     @ViewBuilder private func rowView(_ row: ListRow) -> some View {
+        let selected = model.selection?.contains(row.id) ?? false
+        let selectable = model.canSelect(row)
         let line = Button {
-            Task { await model.open(row) }
+            if model.selection != nil {
+                model.toggleSelection(of: row)
+            } else {
+                Task { await model.open(row) }
+            }
         } label: {
-            ListRowView(row: row, date: model.clock.rowDate(row.date), showsAccount: model.showsAccountLetters)
+            ListRowView(row: row, date: model.clock.rowDate(row.date), showsAccount: model.showsAccountLetters,
+                        selecting: model.selection != nil, selection: selectable ? selected : nil)
         }
         .buttonStyle(RowButtonStyle())
         .plainRow(palette)
@@ -140,7 +230,12 @@ struct RowList: View {
             if pages, row.id == rows.last?.id { Task { await model.loadMore() } }
         }
         // A draft's row has no actions of its own: it opens the composer, nothing else.
-        if row.draftID == nil {
+        if model.selection != nil {
+            line
+                .disabled(!selectable || model.applyingSelection)
+                .opacity(selectable ? 1 : 0.65)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+        } else if row.draftID == nil {
             line
                 // Swipe left: a red trash can next to the row; all the way deletes (to Trash,
                 // with Undo). Swipe right marks read or unread. A read-only account offers the
@@ -177,6 +272,9 @@ struct RowList: View {
                 // VoiceOver's own list of actions, the swipe's and the menu's.
                 .accessibilityActions {
                     Button(Words.open) { Task { await model.open(row) } }
+                    if selectable {
+                        Button(Words.select) { model.beginSelection(with: row) }
+                    }
                     if model.canSend(from: row.accountID) {
                         Button(Words.reply) { Task { await model.reply(to: row.id) } }
                         Button(Words.replyAll) { Task { await model.replyAll(to: row.id) } }
@@ -196,6 +294,14 @@ struct RowList: View {
     /// swipe offers. On a read-only account the changes are still offered; using one shows the
     /// notice and leaves the row, as the swipe does.
     @ViewBuilder private func menu(_ row: ListRow) -> some View {
+        if model.canSelect(row) {
+            Button {
+                model.beginSelection(with: row)
+            } label: {
+                Label(Words.select, systemImage: "checkmark.circle")
+            }
+            .accessibilityIdentifier("select-conversation")
+        }
         Button {
             Task { await model.open(row) }
         } label: {
@@ -234,6 +340,17 @@ struct RowList: View {
             Task { await model.archive(row.id, subject: row.subject) }
         } label: {
             Label(Words.markDone, systemImage: Glyph.archive.rawValue)
+        }
+        let targets = model.canSelect(row) ? model.moveTargets(for: row.accountID) : []
+        if !targets.isEmpty {
+            Menu {
+                ForEach(targets) { label in
+                    Button(label.name) { Task { await model.move(row.id, to: label, subject: row.subject) } }
+                }
+            } label: {
+                Label(Words.moveTo, systemImage: "folder")
+            }
+            .accessibilityIdentifier("move-conversation")
         }
         Button(role: .destructive) {
             Task { await model.trash(row.id, subject: row.subject) }

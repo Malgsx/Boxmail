@@ -49,8 +49,9 @@ public actor DemoMailService: MailService {
     }
 
     private enum UndoRecord: Sendable {
-        case archive(ConversationID)
+        case archive(ConversationID, wasInInbox: Bool)
         case trash(ConversationID, wasInInbox: Bool)
+        case move(ConversationID, wasInInbox: Bool, labels: Set<LabelID>)
     }
 
     private struct Hold: Sendable {
@@ -309,9 +310,9 @@ public actor DemoMailService: MailService {
         await pause()
         let i = try index(id)
         try requireWritable(convs[i])
-        convs[i].inInbox = false
         let token = UndoToken(nextID("u"))
-        undos[token] = .archive(id)
+        undos[token] = .archive(id, wasInInbox: convs[i].inInbox)
+        convs[i].inInbox = false
         emit(.list)
         emit(.directory)
         return token
@@ -330,12 +331,30 @@ public actor DemoMailService: MailService {
         return token
     }
 
+    public func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken {
+        await pause()
+        let i = try index(id)
+        try requireWritable(convs[i])
+        guard account(convs[i].account)?.labels.contains(where: { $0.id == label }) == true else { throw MailError(Words.targetGone) }
+        let token = UndoToken(nextID("u"))
+        undos[token] = .move(id, wasInInbox: convs[i].inInbox, labels: convs[i].labels)
+        convs[i].labels = [label]
+        convs[i].inInbox = false
+        emit(.list)
+        emit(.directory)
+        return token
+    }
+
     public func undo(_ token: UndoToken) async throws {
         await pause()
         guard let record = undos.removeValue(forKey: token) else { throw MailError("There's nothing to undo.") }
         switch record {
-        case .archive(let id):
-            convs[try index(id)].inInbox = true
+        case .archive(let id, let was):
+            convs[try index(id)].inInbox = was
+        case .move(let id, let was, let labels):
+            let i = try index(id)
+            convs[i].labels = labels
+            convs[i].inInbox = was
         case .trash(let id, let was):
             let i = try index(id)
             convs[i].trashed = false

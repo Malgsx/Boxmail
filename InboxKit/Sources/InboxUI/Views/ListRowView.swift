@@ -7,6 +7,8 @@ struct ListRowView: View {
     let row: ListRow
     let date: String
     let showsAccount: Bool
+    var selecting = false
+    var selection: Bool? = nil
 
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -18,6 +20,20 @@ struct ListRowView: View {
     var body: some View {
         let lift = dotLift
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if selecting {
+                Group {
+                    if let selection {
+                        Image(systemName: selection ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selection ? palette.accent : palette.faint)
+                    } else {
+                        Color.clear
+                    }
+                }
+                    .frame(width: 18, height: 18)
+                    .padding(.leading, 17)
+                    .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + lift }
+                    .accessibilityHidden(true)
+            }
             // .row padding-left 36; the dot at left 17, 8 × 8.
             Circle()
                 .fill(row.unread ? palette.accent : Color.clear)
