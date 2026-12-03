@@ -79,7 +79,7 @@ struct ListRowView: View {
         if row.hasAttachment {
             Image(systemName: Glyph.clip.rawValue).font(.system(size: markSize)).foregroundStyle(palette.faint)
         }
-        if showsAccount { AccountChip(letter: row.accountLetter) }
+        if showsAccount { AccountChip(letter: row.accountLetter, account: row.accountID) }
         Text(date)
             .inboxFont(.meta, tabular: true)
             .foregroundStyle(palette.faint)

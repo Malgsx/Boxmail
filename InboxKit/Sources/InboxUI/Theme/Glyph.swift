@@ -57,15 +57,26 @@ struct BandButton: View {
     }
 }
 
-/// The account's letter: neutral fill, muted letter, never a colour.
+/// The account's letter: neutral fill, muted letter, never a colour. With a picture chosen for
+/// the account (ProfilePictures), the picture instead.
 struct AccountChip: View {
     let letter: String
     var large = false
+    var account: AccountID? = nil
     @Environment(\.palette) private var palette
     @ScaledMetric(relativeTo: .caption) private var side: CGFloat = 17
     @ScaledMetric(relativeTo: .caption) private var largeSide: CGFloat = 22
 
     var body: some View {
+        let size = large ? largeSide : side
+        if let account, ProfilePictures.shared.image(for: account) != nil {
+            ProfilePictureView(account: account, side: size + (large ? 6 : 3))
+        } else {
+            chip
+        }
+    }
+
+    private var chip: some View {
         Text(letter)
             .inboxFont(large ? .chip : .chipSmall, weight: 650)
             .foregroundStyle(palette.muted)

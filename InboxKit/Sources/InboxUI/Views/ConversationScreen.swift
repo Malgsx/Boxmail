@@ -137,7 +137,7 @@ struct ConversationScreen: View {
     /// .meta: the account's chip, its name, "Read-only" where it is, how many messages.
     private func meta(_ c: Conversation) -> some View {
         HStack(spacing: 7) {
-            AccountChip(letter: c.accountLetter)
+            AccountChip(letter: c.accountLetter, account: c.accountID)
             Text(([c.accountName] + (c.readOnly ? [Words.readOnly] : []) + [Words.messages(c.messages.count)]).joined(separator: " · "))
                 .inboxFont(.small)
                 .foregroundStyle(palette.muted)

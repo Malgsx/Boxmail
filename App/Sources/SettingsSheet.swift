@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import InboxUI
 import InboxLive
 
@@ -71,6 +72,16 @@ struct SettingsSheet: View {
                             }
                         }
                         .accessibilityIdentifier("default-sender")
+                    }
+                }
+                let owned = accounts.wrappedValue.filter { !$0.synthetic }
+                if !owned.isEmpty {
+                    Section {
+                        ForEach(owned) { account in ProfilePictureRow(account: account) }
+                    } header: {
+                        Text(ProfilePictures.title)
+                    } footer: {
+                        Text("Shown in this app in place of the account's letter. It stays on this iPhone; people you write to don't see it.")
                     }
                 }
                 let signers = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
@@ -197,5 +208,46 @@ struct SignatureEditor: View {
         }
         .navigationTitle(account.address.isEmpty ? account.name : account.address)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One account's picture: choose one from Photos, or take it off.
+struct ProfilePictureRow: View {
+    let account: Account
+    private let picked = State<PhotosPickerItem?>(initialValue: nil)
+    private let problem = State(initialValue: false)
+
+    var body: some View {
+        let has = ProfilePictures.shared.image(for: account.id) != nil
+        HStack(spacing: 12) {
+            if has {
+                ProfilePictureView(account: account.id, side: 36)
+            } else {
+                Image(systemName: "person.crop.circle").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
+                    .frame(width: 36, height: 36)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.address.isEmpty ? account.name : account.address).lineLimit(1)
+                if problem.wrappedValue {
+                    Text("That picture couldn't be used.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            PhotosPicker(has ? "Change" : "Choose", selection: picked.projectedValue, matching: .images)
+                .accessibilityIdentifier("profile-picture-\(account.id.rawValue)")
+        }
+        .swipeActions(edge: .trailing) {
+            if has {
+                Button("Remove", role: .destructive) { ProfilePictures.shared.remove(for: account.id) }
+            }
+        }
+        .onChange(of: picked.wrappedValue) { _, item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                problem.wrappedValue = !(data.map { ProfilePictures.shared.set($0, for: account.id) } ?? false)
+                picked.wrappedValue = nil
+            }
+        }
     }
 }

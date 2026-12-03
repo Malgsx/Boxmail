@@ -40,6 +40,13 @@ struct ListScreen: View {
         .accessibilityAction(.escape) { model.cancelSelection() }
     }
 
+    private var bandPicture: AccountID? {
+        let accounts = (model.directory?.accounts ?? []).map(\.id)
+        let pictures = ProfilePictures.shared
+        if let preferred = DefaultSender.current(), accounts.contains(preferred), pictures.image(for: preferred) != nil { return preferred }
+        return accounts.first { pictures.image(for: $0) != nil }
+    }
+
     /// .band: 48 tall, the folders glyph over the rows' dots, the place's name over the senders.
     private var band: some View {
         HStack(spacing: 0) {
@@ -51,6 +58,18 @@ struct ListScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             BandButton(glyph: .search, label: "Search") { model.openSearch() }
+            // The person's own picture, as Gmail and Hey show it: the default sender's, else the
+            // first account that has one. It opens the folders and accounts.
+            if let mine = bandPicture {
+                Button { model.drawerOpen = true } label: {
+                    ProfilePictureView(account: mine, side: 30)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Accounts")
+                .accessibilityIdentifier("band-profile-picture")
+            }
         }
         .padding(.horizontal, 6)
         .frame(minHeight: 48)

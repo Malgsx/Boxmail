@@ -98,6 +98,10 @@ struct BoxMailApp: App {
         if let chosen = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[DefaultSender.key] as? String {
             DefaultSender.set(chosen.isEmpty ? nil : AccountID(chosen))
         }
+        // And `-BoxMail.signature.ACCOUNT TEXT`: that account's signature, to start from.
+        for (key, value) in UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain) where key.hasPrefix("BoxMail.signature.") {
+            if let text = value as? String { UserDefaults.standard.set(text, forKey: key) }
+        }
         // The same for `-BoxMail.pinnedLabels ID,ID`: the folders shown as tabs at the top.
         if let pins = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[PinnedLabels.key] as? String {
             PinnedLabels.set(pins.split(separator: ",").map(String.init))

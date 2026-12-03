@@ -54,7 +54,7 @@ struct FoldersDrawer: View {
                     heading("Accounts")
                     ForEach(model.directory?.accounts ?? []) { account in
                         DrawerRow(isCurrent: model.place == .inbox(account.id), count: nil) {
-                            AccountChip(letter: account.letter, large: true)
+                            AccountChip(letter: account.letter, large: true, account: account.id)
                         } title: {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(account.name)
