@@ -22,6 +22,9 @@ public actor DemoMailService: MailService {
         /// Work and Family as the person's own accounts, both able to send: New message asks
         /// which to write from.
         case twoSenders
+        /// The standard mail with two more on top: one with a link to a page (a card under
+        /// it) above a signature, one that is a signature alone.
+        case links
     }
 
     public struct Options: Sendable {
@@ -92,6 +95,8 @@ public actor DemoMailService: MailService {
             for i in accounts.indices { accounts[i].trouble = AccountTrouble(.offline, since: since) }
         case .twoSenders:
             for i in accounts.indices { accounts[i].synthetic = false }
+        case .links:
+            convs.insert(contentsOf: DemoData.linkSamples(now: now), at: 0)
         case .standard, .listFails, .notPaired:
             break
         }

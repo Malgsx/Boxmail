@@ -115,7 +115,13 @@ struct ConversationScreen: View {
                                 ThreadBubble(message: message, clock: inbox.clock,
                                              showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
                                              showFull: { inFull.insert(message.id) },
-                                             openLink: { url in if model.cardTapped(url) { openURL(url) } },
+                                             openLink: { url in
+                                                 switch url.scheme?.lowercased() {
+                                                 case "mailto": Task { await inbox.newMessage(mailto: url) }
+                                                 case "tel": openURL(url)
+                                                 default: if model.cardTapped(url) { openURL(url) }
+                                                 }
+                                             },
                                              subject: c.subject,
                                              onHandOffLink: onHandOffLink.map { send in
                                                  let action: @MainActor (LinkHandoffRequest) async -> Void = { request in

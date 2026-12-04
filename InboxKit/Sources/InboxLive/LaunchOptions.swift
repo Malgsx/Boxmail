@@ -31,6 +31,7 @@ public struct LaunchOptions: Sendable, Equatable {
         case "listfails": .listFails
         case "notpaired": .notPaired
         case "twosenders": .twoSenders
+        case "links": .links
         default: nil
         }
     }

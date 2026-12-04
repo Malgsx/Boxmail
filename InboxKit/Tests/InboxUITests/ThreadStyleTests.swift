@@ -28,9 +28,38 @@ import Testing
         #expect(!LinkPreviews.opensDirectly(URL(string: "https://shop.example:8443/")!))
     }
 
+    /// A signature with no "--" line (as formatted mail turns to text) is still told apart;
+    /// its links give no card, its repeats are tidied, and a real link above it gets the card.
+    @Test func signatureWithoutTheDashesAndItsLinks() {
+        let sig = "Jordan Example\nBusiness Analyst\n555-010-0199 <tel:555-010-0199> |\njordan@x.example\n<mailto:jordan@x.example>\n <http://www.social.example/in/jordan/>"
+        #expect(ThreadStyle.parts(sig).body.isEmpty)
+        #expect(ThreadStyle.own(sig) == "Jordan Example\nBusiness Analyst\n555-010-0199 |\njordan@x.example\nhttp://www.social.example/in/jordan/")
+        #expect(LinkPreviews.links(in: sig).isEmpty)
+        #expect(!ThreadStyle.cuts(sig))
+        let mail = "Here is the wish list: https://shop.example/hz/wishlist/ls/ABC123\nand the doc <https://docs.example/d/42>\n\n" + sig
+        #expect(ThreadStyle.own(mail) == "Here is the wish list: https://shop.example/hz/wishlist/ls/ABC123\nand the doc https://docs.example/d/42")
+        #expect(LinkPreviews.links(in: mail).map(\.absoluteString) == ["https://shop.example/hz/wishlist/ls/ABC123", "https://docs.example/d/42"])
+        #expect(ThreadStyle.cuts(mail))
+        // Two short lines with a number in them are words, not a signature.
+        #expect(ThreadStyle.parts("Sounds good.\n\nCall me on 555-010-0199\nafter five").signature == nil)
+    }
+
+    @Test func bubbleTextHasLiveShortLinks() {
+        let shown = ThreadStyle.display("See https://www.shop.example/cart/ or mail ana@x.example")
+        #expect(String(shown.characters) == "See shop.example/cart or mail ana@x.example")
+        let links = shown.runs.compactMap(\.link).map(\.absoluteString)
+        #expect(links == ["https://www.shop.example/cart/", "mailto:ana@x.example"])
+    }
+
     @Test func keepsTextThatOnlyLooksLikeAQuote() {
         #expect(ThreadStyle.own("On Friday we ship.\nBring cake.") == "On Friday we ship.\nBring cake.")
-        #expect(ThreadStyle.own("> only a quote") == "> only a quote")
+        // A reply sent with nothing above the quote: no quote in the bubble, no card for a link
+        // in the quote, and the whole message offered.
+        let empty = "On Thu, 3 Dec 2026 18:57:28 -0500, Ana <ana@x.example> wrote:\n> Hello\n> <https://social.example/in/ana/>"
+        #expect(ThreadStyle.own(empty) == ThreadStyle.onlyQuote)
+        #expect(ThreadStyle.cuts(empty))
+        #expect(LinkPreviews.links(in: empty).isEmpty)
+        #expect(ThreadStyle.own("> only a quote") == ThreadStyle.onlyQuote)
         #expect(ThreadStyle.own("  Hello  \n") == "Hello")
     }
 

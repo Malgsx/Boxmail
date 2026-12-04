@@ -63,6 +63,23 @@ enum DemoData {
         return now.addingTimeInterval(-Double(minutes) * 60 - Double(days) * 86_400)
     }
 
+    /// Mail for the link-card screens: a link to a page above a signature that has no "--"
+    /// line (as formatted mail turns to text), and a message that is that signature alone.
+    static func linkSamples(now: Date) -> [DemoConversation] {
+        let signature = "Riley Stone\nBusiness Analyst\n555-010-0199 <tel:555-010-0199> |\nriley@northwind.example\n<mailto:riley@northwind.example>\n <http://www.social.example/in/rileystone/>"
+        func one(_ id: String, _ subject: String, _ text: String, minutes: TimeInterval) -> DemoConversation {
+            let cid = ConversationID(id)
+            let message = Message(id: MessageID(id + ".1"), fromName: "Riley Stone", fromAddress: "riley@northwind.example",
+                                  toLine: "to me", date: now.addingTimeInterval(-minutes * 60), unread: true,
+                                  preview: text.split(separator: "\n").first.map(String.init) ?? text, body: .text(text))
+            return DemoConversation(id: cid, account: work, subject: subject, senders: "Riley Stone", messages: [message], split: .important)
+        }
+        return [
+            one("link1", "The tablet for the team", "This is the one I'd order for the team, have a look:\nhttps://www.apple.com/ipad-air/\n\n" + signature, minutes: 2),
+            one("link2", "hi", signature, minutes: 4),
+        ]
+    }
+
     static func conversations(now: Date) -> [DemoConversation] {
         var out: [DemoConversation] = []
         var n = 0

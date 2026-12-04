@@ -34,9 +34,12 @@ struct ThreadBubble: View {
                     .foregroundStyle(palette.faint)
                     .padding(.horizontal, 12)
             }
-            Text(text)
+            Text(ThreadStyle.display(text))
                 .inboxFont(.body)
                 .foregroundStyle(mine ? Color.white : palette.ink)
+                .tint(mine ? Color.white : palette.accent)
+                // A link in the words goes the way a card's does (mail addresses write here).
+                .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
