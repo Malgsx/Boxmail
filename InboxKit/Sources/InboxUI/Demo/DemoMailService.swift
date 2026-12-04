@@ -25,6 +25,9 @@ public actor DemoMailService: MailService {
         /// The standard mail with two more on top: one with a link to a page (a card under
         /// it) above a signature, one that is a signature alone.
         case links
+        /// The standard mail with three Linear threads on top and a Technology folder in Work,
+        /// for the ask box ("move my Linear emails to Technology").
+        case ask
     }
 
     public struct Options: Sendable {
@@ -97,6 +100,9 @@ public actor DemoMailService: MailService {
             for i in accounts.indices { accounts[i].synthetic = false }
         case .links:
             convs.insert(contentsOf: DemoData.linkSamples(now: now), at: 0)
+        case .ask:
+            convs.insert(contentsOf: DemoData.linearSamples(now: now), at: 0)
+            accounts[0].labels.append(MailLabel(id: DemoData.technology, name: "Technology"))
         case .standard, .listFails, .notPaired:
             break
         }
@@ -348,6 +354,28 @@ public actor DemoMailService: MailService {
         emit(.list)
         emit(.directory)
         return token
+    }
+
+    /// What the demo's "Mac" does with an ask-box request: it knows one thing, filing the Linear
+    /// mail in the inboxes under Work's Technology folder. The answer says what it did.
+    public func carryOut(_ request: String) -> String {
+        guard request.lowercased().contains("linear") else {
+            return "The demo's Mac only knows how to move Linear mail."
+        }
+        guard let work = accounts.firstIndex(where: { $0.id == DemoData.work }),
+              let technology = accounts[work].labels.first(where: { $0.id == DemoData.technology }) else {
+            return "There's no Technology folder to move it to."
+        }
+        var moved = 0
+        for i in convs.indices where convs[i].inInbox && !convs[i].trashed && convs[i].senders == "Linear" {
+            moved += convs[i].messages.count
+            convs[i].labels = [technology.id]
+            convs[i].inInbox = false
+        }
+        guard moved > 0 else { return "There's no Linear mail in your inboxes." }
+        emit(.list)
+        emit(.directory)
+        return "Moved \(moved) emails from Linear to Technology."
     }
 
     public func undo(_ token: UndoToken) async throws {

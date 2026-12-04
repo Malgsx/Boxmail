@@ -80,6 +80,28 @@ enum DemoData {
         ]
     }
 
+    static let technology = LabelID("work/technology")
+
+    /// Mail for the ask box: three Linear notification threads in Work (6, 5 and 3 messages,
+    /// 14 in all), for "move my Linear emails to Technology".
+    static func linearSamples(now: Date) -> [DemoConversation] {
+        func thread(_ id: String, _ subject: String, count: Int, minutes: TimeInterval) -> DemoConversation {
+            let cid = ConversationID(id)
+            let messages = (1...count).map { i in
+                let text = "\(subject)\n\nUpdate \(i) of \(count) from the team's tracker."
+                return Message(id: MessageID("\(id).\(i)"), fromName: "Linear", fromAddress: "updates@linear.example",
+                               toLine: "to me", date: now.addingTimeInterval(-(minutes + Double(count - i) * 7) * 60),
+                               unread: i == count, preview: "Update \(i) of \(count) from the team's tracker.", body: .text(text))
+            }
+            return DemoConversation(id: cid, account: work, subject: subject, senders: "Linear", messages: messages, split: .important)
+        }
+        return [
+            thread("linear1", "ENG-412 Sync stalls on large folders", count: 6, minutes: 1),
+            thread("linear2", "Weekly update: Mobile", count: 5, minutes: 3),
+            thread("linear3", "ENG-398 Prompt bar spacing", count: 3, minutes: 5),
+        ]
+    }
+
     static func conversations(now: Date) -> [DemoConversation] {
         var out: [DemoConversation] = []
         var n = 0

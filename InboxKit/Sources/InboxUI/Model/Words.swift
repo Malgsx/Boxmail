@@ -58,6 +58,21 @@ public enum Words {
     public static let showPlain = "Show plain text"
     public static let showFormatted = "Show formatted message"
     public static let showImages = "Show images"
+    // The ask box (not upstream's: the Mac's agent behind POST /api/ask)
+    public static let askPlaceholder = "Ask"
+    public static let askWaiting = "Waiting for your Mac"
+    public static let askWorking = "Working"
+    public static let askDismiss = "Dismiss"
+    public static let askNoAnswer = "Your Mac didn't answer."
+    public static let askUnsupported = "Update Box Mail on your Mac to ask it things from here."
+    public static let askBusy = "Your Mac is busy with other requests. Try again in a minute."
+    public static let askUnauthorized = "Your Mac didn't accept this iPhone. Try again, or pair it again in Settings."
+    public static let askExpired = "Your Mac forgot this request. Ask again."
+    public static let askUnreachable = "Your Mac couldn't be reached. Try again."
+    public static let askFailed = "Your Mac couldn't do that."
+    public static let askDoneQuietly = "Done."
+    public static let askInvalid = "Your Mac couldn't take that request as written."
+    public static func askTooLong(_ over: Int) -> String { over == 1 ? "1 character too long" : "\(over) characters too long" }
     public static let show = "Show"
     public static let messageActions = "Message actions"
     /// "Images hidden", "1 image hidden", "12 images hidden".

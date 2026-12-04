@@ -62,6 +62,8 @@ public final class AppSession {
     public let deviceName: String
     /// This iPhone's push registration on the paired Mac; nil while not paired (and in the demo).
     public private(set) var push: PushClient?
+    /// The ask box's way to the paired Mac's agent (the demo's own in the demo); nil on Connect.
+    public private(set) var asker: (any MacAsker)?
 
     @ObservationIgnored private let stores: AuthStores
     @ObservationIgnored private let authHTTP: any AuthHTTPClient
@@ -87,7 +89,9 @@ public final class AppSession {
 
     /// The demo mail, with no Mac (a DEBUG launch option).
     public func showDemo(_ scenario: DemoMailService.Scenario = .standard) {
-        replace(with: DemoMailService(options: .init(scenario: scenario)), phase: .demo)
+        let demo = DemoMailService(options: .init(scenario: scenario))
+        replace(with: demo, phase: .demo)
+        asker = DemoAsker(service: demo)
         macName = "Mac Studio"
     }
 
@@ -136,6 +140,7 @@ public final class AppSession {
         macName = nil
         replace(with: live, phase: .mail)
         push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
+        asker = AskClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
         let generation = self.generation
         Task { [weak self] in
             await live.start()
@@ -153,6 +158,7 @@ public final class AppSession {
         self.phase = phase
         generation += 1
         if phase != .mail { push = nil }
+        asker = nil
     }
 
     /// The Mac stopped letting this iPhone in (signed out there, or the key removed): Connect,

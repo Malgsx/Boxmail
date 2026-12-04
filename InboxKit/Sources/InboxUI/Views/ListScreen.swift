@@ -3,8 +3,14 @@ import SwiftUI
 /// All inboxes (or any place): the band, the tabs, day headings and two-line rows, New message.
 struct ListScreen: View {
     @Bindable var model: InboxModel
+    /// The ask box's request, when the Mac can take one (nil: no ask box).
+    var ask: AskModel? = nil
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AskBar.key) private var askBarOn = AskBar.defaultValue
+
+    /// The ask box under the rows, with New message beside it; out of the way while selecting.
+    private var showsAskDock: Bool { ask != nil && askBarOn && model.selection == nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,7 +26,7 @@ struct ListScreen: View {
         .background(palette.page)
         .animation(Motion.rows(reduceMotion), value: model.selection != nil)
         .overlay(alignment: .bottomTrailing) {
-            if model.selection == nil {
+            if model.selection == nil && !showsAskDock {
                 NewMessageButton { Task { await model.newMessage() } }
             }
         }
@@ -34,9 +40,19 @@ struct ListScreen: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.conversation == nil && !model.searching {
-                SelectionFooter(model: model)
+                VStack(spacing: 0) {
+                    SelectionFooter(model: model)
+                    if showsAskDock, let ask {
+                        AskDock(model: ask) { Task { await model.newMessage() } }
+                            .transition(.opacity)
+                    }
+                }
+                .animation(Motion.rows(reduceMotion), value: showsAskDock)
             }
         }
+        // Following the request lives with the list, not the dock: it carries on while a
+        // conversation is open over the list, and stops when the mailbox goes away.
+        .task(id: ask?.followKey) { await ask?.follow() }
         .accessibilityAction(.escape) { model.cancelSelection() }
     }
 
@@ -118,7 +134,7 @@ struct ListScreen: View {
                 EmptyLine(text: model.emptyLine)
             }
         } else {
-            RowList(model: model, rows: model.rows, sections: model.sections)
+            RowList(model: model, rows: model.rows, sections: model.sections, clearsNewMessage: !showsAskDock)
         }
     }
 }
@@ -199,6 +215,8 @@ struct RowList: View {
     let rows: [ListRow]
     let sections: [ListSection]
     var pages = true
+    /// Room at the end for the floating New message button (not needed beside the ask box).
+    var clearsNewMessage = true
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -222,7 +240,7 @@ struct RowList: View {
                     .onAppear { Task { await model.loadMore() } }
             }
             // The New message button never covers the last row.
-            if model.selection == nil {
+            if model.selection == nil && clearsNewMessage {
                 Color.clear.frame(height: 72).plainRow(palette).accessibilityHidden(true)
             }
         }

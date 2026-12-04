@@ -18,6 +18,7 @@ struct SettingsSheet: View {
     private let newestFirst = AppStorage(wrappedValue: MessageOrder.defaultValue, MessageOrder.key)
     private let asThread = AppStorage(wrappedValue: ThreadStyle.defaultValue, ThreadStyle.key)
     private let linkPreviews = AppStorage(wrappedValue: LinkPreviews.defaultValue, LinkPreviews.key)
+    private let askBar = AppStorage(wrappedValue: AskBar.defaultValue, AskBar.key)
     private let defaultSender = AppStorage(wrappedValue: "", DefaultSender.key)
 
     init(session: AppSession) {
@@ -69,6 +70,8 @@ struct SettingsSheet: View {
                         .disabled(!asThread.wrappedValue)
                     Toggle(MessageOrder.title, isOn: newestFirst.projectedValue)
                         .disabled(asThread.wrappedValue)
+                    Toggle(AskBar.title, isOn: askBar.projectedValue)
+                        .accessibilityIdentifier("ask-bar-setting")
                     let senders = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
                     if senders.count > 1 {
                         Picker(DefaultSender.title, selection: defaultSender.projectedValue) {

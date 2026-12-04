@@ -8,6 +8,7 @@ public struct InboxRootView: View {
     // builds without Xcode's macro plugins too. SwiftUI finds it by type either way.
     private let modelState: State<InboxModel>
     private var model: InboxModel { modelState.wrappedValue }
+    private let askState: State<AskModel?>
     private let scanner: any CodeScanner
     private let onPairingLink: @MainActor (String) async -> String?
     private let onOpenSettings: @MainActor () -> Void
@@ -22,13 +23,17 @@ public struct InboxRootView: View {
     ///   - onOpenSettings: the drawer's Settings.
     ///   - opener: opens conversations from outside the screens (notifications).
     ///   - onHandOffLink: queues a link on the Mac, returning a failure sentence if it couldn't.
+    ///   - asker: the Mac's agent behind the ask box under the list; nil for no ask box.
     public init(service: any MailService,
                 scanner: any CodeScanner = PlaceholderCodeScanner(),
                 onPairingLink: @escaping @MainActor (String) async -> String? = { _ in nil },
                 onOpenSettings: @escaping @MainActor () -> Void = {},
                 opener: MailOpener? = nil,
-                onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil) {
-        modelState = State(initialValue: InboxModel(service: service))
+                onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil,
+                asker: (any MacAsker)? = nil) {
+        let model = InboxModel(service: service)
+        modelState = State(initialValue: model)
+        askState = State(initialValue: Self.askModel(asker, for: model))
         self.scanner = scanner
         self.onPairingLink = onPairingLink
         self.onOpenSettings = onOpenSettings
@@ -36,13 +41,20 @@ public struct InboxRootView: View {
         self.onHandOffLink = onHandOffLink
     }
 
-    init(model: InboxModel) {
+    init(model: InboxModel, asker: (any MacAsker)? = nil) {
         modelState = State(initialValue: model)
+        askState = State(initialValue: Self.askModel(asker, for: model))
         scanner = PlaceholderCodeScanner()
         onPairingLink = { _ in nil }
         onOpenSettings = {}
         opener = nil
         onHandOffLink = nil
+    }
+
+    /// The ask box's model: when the Mac has done (or given up on) a request, the list reloads,
+    /// so mail the agent moved leaves it.
+    private static func askModel(_ asker: (any MacAsker)?, for model: InboxModel) -> AskModel? {
+        asker.map { AskModel(asker: $0, onFinished: { [weak model] in await model?.reloadList(keepingCount: true) }) }
     }
 
     public var body: some View {
@@ -54,7 +66,7 @@ public struct InboxRootView: View {
                     return problem
                 }
             } else {
-                MailboxView(model: model, onSettings: onOpenSettings, onHandOffLink: onHandOffLink)
+                MailboxView(model: model, onSettings: onOpenSettings, onHandOffLink: onHandOffLink, ask: askState.wrappedValue)
             }
         }
         .inboxTheme()
@@ -72,12 +84,13 @@ struct MailboxView: View {
     @Bindable var model: InboxModel
     let onSettings: () -> Void
     var onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil
+    var ask: AskModel? = nil
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ListScreen(model: model)
+            ListScreen(model: model, ask: ask)
                 .edgeSwipeOpensDrawer(enabled: model.selection == nil && !model.drawerOpen) { model.drawerOpen = true }
                 .accessibilityHidden(model.conversation != nil || model.searching || model.drawerOpen)
             if let conversation = model.conversation {
