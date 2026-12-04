@@ -261,6 +261,26 @@ func model(_ scenario: DemoMailService.Scenario = .standard, time: TestTime = Te
         #expect(m.compose?.ccText == "sasha@y.example, lee@z.example")
     }
 
+    /// A reply typed in the thread goes without the composer: to the sender, with the signature,
+    /// held with Undo; Undo brings it back as a draft in the composer.
+    @Test func quickReplySendsFromTheThread() async throws {
+        let m = InboxModel(service: demo(), pageSize: 10, clock: { gbClock(now: fixedNow) }, now: { fixedNow },
+                           signature: { _ in "Jordan" })
+        await m.start()
+        let lunch = try #require(m.rows.first { $0.subject == "Lunch?" })
+        await m.open(lunch)
+        #expect(await m.quickReply(to: lunch.id, text: "   ") == false)
+        #expect(await m.quickReply(to: lunch.id, text: " Thai works. "))
+        #expect(m.compose == nil)
+        #expect(m.notices.current?.notice.text == Words.sending)
+        guard case .send = m.notices.current?.notice.undo else { Issue.record("no undo"); return }
+        await m.notices.undoCurrent()
+        let back = try #require(m.compose)
+        #expect(back.draft.body == "Thai works.\n\nJordan")
+        #expect(back.draft.replyTo == lunch.id)
+        #expect(!back.draft.to.isEmpty)
+    }
+
     /// Reply follows the account's sending, not whether its mail may be changed.
     @Test func replyFollowsSendingNotWriting() async {
         let m = model()

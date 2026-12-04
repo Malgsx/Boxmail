@@ -27,7 +27,7 @@ final class NotificationCoordinator: NSObject {
     @ObservationIgnored private var token: Data?
     @ObservationIgnored private var restoring: Task<Void, Never>?
     @ObservationIgnored private let defaults = UserDefaults.standard
-    @ObservationIgnored private var syncing: Task<Void, Never>?
+    @ObservationIgnored private var syncing: Task<String?, Never>?
     static let prefsKey = "BoxMail.notificationPreferences"
     static let topic = Bundle.main.bundleIdentifier ?? "com.example.boxmail"
 
@@ -38,6 +38,7 @@ final class NotificationCoordinator: NSObject {
             prefs = PushPreferences()
         }
         super.init()
+        prefs.clearHandoffs()
     }
 
     /// Before the app finishes launching, so a notification that launched it is delivered here.
@@ -135,8 +136,11 @@ final class NotificationCoordinator: NSObject {
     }
 
     private func setPrefs(_ p: PushPreferences) {
-        prefs = p
-        if let data = try? JSONEncoder().encode(p) { defaults.set(data, forKey: Self.prefsKey) }
+        var choices = p
+        // Handoffs live only on the current Mac's registration, not in cross-pairing defaults.
+        choices.clearHandoffs()
+        prefs = choices
+        if let data = try? JSONEncoder().encode(choices) { defaults.set(data, forKey: Self.prefsKey) }
     }
 
     /// Leaves the registration on the Mac with the choices, or takes it away when notifications are
@@ -144,16 +148,21 @@ final class NotificationCoordinator: NSObject {
     private func sync() {
         let previous = syncing
         syncing = Task { @MainActor [weak self] in
-            await previous?.value
+            _ = await previous?.value
             await self?.syncNow()
+            return nil
         }
     }
 
     private func syncNow() async {
         guard let session, session.phase == .mail, let push = session.push else { return }
         do {
-            if on, let token {
-                try await push.register(token: token, environment: .thisBuild, topic: Self.topic, prefs: prefs)
+            if on, token != nil {
+                let kept = try await push.preferences()
+                guard session.push === push, on, let token else { return }
+                var outgoing = prefs
+                if let kept { outgoing.replaceHandoffs(with: kept) }
+                try await push.register(token: token, environment: .thisBuild, topic: Self.topic, prefs: outgoing)
             } else if !prefs.enabled {
                 try await push.unregister()
             }
@@ -162,6 +171,35 @@ final class NotificationCoordinator: NSObject {
             problem = "Inbox on your Mac can't send notifications yet. Update it there."
         } catch {
             problem = "Your Mac couldn't be reached to save this. It's tried again next time Box Mail opens."
+        }
+    }
+
+    func handOff(_ link: LinkHandoffRequest) async -> String? {
+        guard let push = session?.push else { return "Connect to your Mac before sending a link." }
+        let previous = syncing
+        let task = Task<String?, Never> { @MainActor [weak self] in
+            _ = await previous?.value
+            guard let self, session?.push === push else { return "Your Mac connection changed. Try again." }
+            return await handOffNow(link, through: push)
+        }
+        syncing = task
+        return await task.value
+    }
+
+    private func handOffNow(_ link: LinkHandoffRequest, through push: PushClient) async -> String? {
+        let needsRegistration = "Turn on notifications in Settings first: that's how this iPhone reaches your Mac."
+        guard on, let token else { return needsRegistration }
+        do {
+            try await push.requestHandoff(link, token: token, environment: .thisBuild, topic: Self.topic, prefs: prefs)
+            return nil
+        } catch PushClientError.notRegistered {
+            return needsRegistration
+        } catch PushClientError.unsupported {
+            return "Inbox on your Mac doesn't support notifications yet. Update it to send links."
+        } catch PushClientError.invalidHandoffLink {
+            return "This link can't be sent to your Mac."
+        } catch {
+            return "Couldn't send the link to your Mac. Try again."
         }
     }
 

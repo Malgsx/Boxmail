@@ -12,6 +12,7 @@ public struct InboxRootView: View {
     private let onPairingLink: @MainActor (String) async -> String?
     private let onOpenSettings: @MainActor () -> Void
     private let opener: MailOpener?
+    private let onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)?
 
     /// - Parameters:
     ///   - service: the Mac's mail, or `DemoMailService`.
@@ -20,16 +21,19 @@ public struct InboxRootView: View {
     ///     didn't work, nil when it did.
     ///   - onOpenSettings: the drawer's Settings.
     ///   - opener: opens conversations from outside the screens (notifications).
+    ///   - onHandOffLink: queues a link on the Mac, returning a failure sentence if it couldn't.
     public init(service: any MailService,
                 scanner: any CodeScanner = PlaceholderCodeScanner(),
                 onPairingLink: @escaping @MainActor (String) async -> String? = { _ in nil },
                 onOpenSettings: @escaping @MainActor () -> Void = {},
-                opener: MailOpener? = nil) {
+                opener: MailOpener? = nil,
+                onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil) {
         modelState = State(initialValue: InboxModel(service: service))
         self.scanner = scanner
         self.onPairingLink = onPairingLink
         self.onOpenSettings = onOpenSettings
         self.opener = opener
+        self.onHandOffLink = onHandOffLink
     }
 
     init(model: InboxModel) {
@@ -38,6 +42,7 @@ public struct InboxRootView: View {
         onPairingLink = { _ in nil }
         onOpenSettings = {}
         opener = nil
+        onHandOffLink = nil
     }
 
     public var body: some View {
@@ -49,7 +54,7 @@ public struct InboxRootView: View {
                     return problem
                 }
             } else {
-                MailboxView(model: model, onSettings: onOpenSettings)
+                MailboxView(model: model, onSettings: onOpenSettings, onHandOffLink: onHandOffLink)
             }
         }
         .inboxTheme()
@@ -66,6 +71,7 @@ public struct InboxRootView: View {
 struct MailboxView: View {
     @Bindable var model: InboxModel
     let onSettings: () -> Void
+    var onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -75,7 +81,7 @@ struct MailboxView: View {
                 .edgeSwipeOpensDrawer(enabled: model.selection == nil && !model.drawerOpen) { model.drawerOpen = true }
                 .accessibilityHidden(model.conversation != nil || model.searching || model.drawerOpen)
             if let conversation = model.conversation {
-                ConversationScreen(model: conversation, inbox: model)
+                ConversationScreen(model: conversation, inbox: model, onHandOffLink: onHandOffLink)
                     .edgeSwipeBack { model.closeConversation() }
                     .accessibilityHidden(model.drawerOpen)
                     .transition(.move(edge: .trailing))

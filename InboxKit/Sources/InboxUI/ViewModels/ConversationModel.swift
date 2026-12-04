@@ -125,6 +125,12 @@ public final class ConversationModel {
         return false
     }
 
+    func handOffLink(_ request: LinkHandoffRequest, using send: @MainActor (LinkHandoffRequest) async -> String?) async {
+        guard LinkPreviews.opensDirectly(request.url) else { return }
+        let failure = await send(request)
+        parent?.notices.post(Notice(failure ?? "Sent to your Mac"))
+    }
+
     public func toggle(_ message: MessageID) {
         if unfolded.contains(message) { unfolded.remove(message) } else { unfolded.insert(message) }
     }

@@ -10,6 +10,8 @@ struct ThreadBubble: View {
     let showsName: Bool
     let showFull: () -> Void
     var openLink: (URL) -> Void = { _ in }
+    var subject: String? = nil
+    var onHandOffLink: (@MainActor (LinkHandoffRequest) async -> Void)? = nil
     @AppStorage(LinkPreviews.key) private var previews = LinkPreviews.defaultValue
     @Environment(\.palette) private var palette
 
@@ -59,7 +61,12 @@ struct ThreadBubble: View {
             }
             if previews, case .text(let whole) = message.body {
                 ForEach(LinkPreviews.links(in: whole), id: \.self) { url in
-                    LinkCard(url: url) { openLink(url) }
+                    LinkCard(url: url, open: { openLink(url) }, handOff: onHandOffLink.map { send in
+                        let action: @MainActor (String?) async -> Void = { title in
+                            await send(LinkHandoffRequest(url: url, title: title, from: message.fromAddress, subject: subject))
+                        }
+                        return action
+                    })
                 }
             }
             ForEach(message.attachments) { file in

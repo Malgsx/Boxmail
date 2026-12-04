@@ -67,17 +67,25 @@ public struct PushPreferences: Codable, Equatable, Sendable {
     public var accounts: [String: Account]
     /// Addresses that always alert (lowercased), unless their account or everything is off.
     public var vip: [String]
+    /// Recent links handed off by this device. Old registrations omit this field.
+    public private(set) var handoffs: [LinkHandoff]
 
     public static let currentVersion = 1
     /// The most VIPs kept (the Mac takes 16 KiB of preferences).
     public static let maxVIPs = 200
+    public static let maxHandoffs = 5
+    public static let maxJSONBytes = 16 * 1024
 
-    public init(enabled: Bool = true, previews: Bool = true, accounts: [String: Account] = [:], vip: [String] = []) {
+    private enum CodingKeys: String, CodingKey { case v, enabled, previews, accounts, vip, handoffs }
+
+    public init(enabled: Bool = true, previews: Bool = true, accounts: [String: Account] = [:], vip: [String] = [],
+                handoffs: [LinkHandoff] = []) {
         v = Self.currentVersion
         self.enabled = enabled
         self.previews = previews
         self.accounts = accounts
         self.vip = Self.cleaned(vip)
+        self.handoffs = Array(handoffs.suffix(Self.maxHandoffs))
     }
 
     public init(from decoder: any Decoder) throws {
@@ -87,6 +95,54 @@ public struct PushPreferences: Codable, Equatable, Sendable {
         previews = (try? c.decodeIfPresent(Bool.self, forKey: .previews)) ?? true
         accounts = (try? c.decodeIfPresent([String: Account].self, forKey: .accounts)) ?? [:]
         vip = Self.cleaned((try? c.decodeIfPresent([String].self, forKey: .vip)) ?? [])
+        handoffs = []
+        if var list = try? c.nestedUnkeyedContainer(forKey: .handoffs) {
+            // An invalid entry must not break other handoffs or normal notification choices.
+            while !list.isAtEnd, let item = try? list.decode(HandoffItem.self) {
+                if let handoff = item.value { appendHandoff(handoff) }
+            }
+        }
+    }
+
+    private struct HandoffItem: Decodable {
+        let value: LinkHandoff?
+        init(from decoder: any Decoder) throws { value = try? LinkHandoff(from: decoder) }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(v, forKey: .v)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(previews, forKey: .previews)
+        try c.encode(accounts, forKey: .accounts)
+        try c.encode(vip, forKey: .vip)
+        if !handoffs.isEmpty { try c.encode(handoffs, forKey: .handoffs) }
+    }
+
+    public mutating func appendHandoff(_ handoff: LinkHandoff) {
+        handoffs.append(handoff)
+        if handoffs.count > Self.maxHandoffs { handoffs.removeFirst() }
+    }
+
+    public mutating func pruneHandoffs(now: Date) {
+        handoffs.removeAll { !$0.isRecent(at: now) }
+    }
+
+    public mutating func clearHandoffs() {
+        handoffs.removeAll()
+    }
+
+    public mutating func replaceHandoffs(with registration: PushPreferences) {
+        handoffs = registration.handoffs
+    }
+
+    /// Keep settings and the newest handoff if the full queue wouldn't fit on the service.
+    public mutating func fitHandoffsToRegistration() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        while handoffs.count > 1, try encoder.encode(self).count > Self.maxJSONBytes {
+            handoffs.removeFirst()
+        }
     }
 
     public func account(_ id: String) -> Account {

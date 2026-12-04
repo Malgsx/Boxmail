@@ -10,10 +10,12 @@ import UIKit
 struct LinkCard: View {
     let url: URL
     let open: () -> Void
+    var handOff: (@MainActor (String?) async -> Void)? = nil
     @Environment(\.palette) private var palette
     @State private var facts: LinkFacts?
 
     private var host: String { (url.host ?? url.absoluteString).replacingOccurrences(of: "www.", with: "") }
+    private var canHandOff: Bool { handOff != nil && LinkPreviews.opensDirectly(url) }
 
     var body: some View {
         Button(action: open) {
@@ -46,7 +48,21 @@ struct LinkCard: View {
         .accessibilityLabel("Link: \(facts?.title ?? host), \(host)")
         .accessibilityHint("Opens in your browser")
         .accessibilityIdentifier("link-card")
+        .contextMenu { actions }
+        .accessibilityActions { actions }
         .task(id: url) { facts = await LinkFacts.load(url) }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(action: open) { Label("Open", systemImage: "safari") }
+        if canHandOff, let handOff {
+            Button {
+                let title = facts?.title
+                Task { await handOff(title) }
+            } label: {
+                Label("Open on Mac", systemImage: "desktopcomputer")
+            }
+        }
     }
 }
 

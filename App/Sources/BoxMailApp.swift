@@ -18,6 +18,11 @@ struct BoxMailApp: App {
 
     private var session: AppSession { sessionState.wrappedValue }
 
+    private var onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? {
+        guard session.phase == .mail else { return nil }
+        return { link in await NotificationCoordinator.shared.handOff(link) }
+    }
+
     init() {
         let session = Self.makeSession()
         sessionState = State(initialValue: session)
@@ -40,7 +45,8 @@ struct BoxMailApp: App {
                                       return problem
                                   },
                                   onOpenSettings: { settingsState.wrappedValue = true },
-                                  opener: NotificationCoordinator.shared.opener)
+                                  opener: NotificationCoordinator.shared.opener,
+                                  onHandOffLink: onHandOffLink)
                         .environment(\.conversationMenuExtras, NotificationCoordinator.shared.menuExtras)
                         // A new service (paired, signed out, turned away) starts the screens over.
                         .id(session.generation)

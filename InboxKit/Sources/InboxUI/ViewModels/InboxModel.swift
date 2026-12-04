@@ -600,6 +600,29 @@ public final class InboxModel {
         }
     }
 
+    /// A reply written in the conversation itself (the thread's reply line): a reply draft with
+    /// these words and the account's signature, sent at once with the usual hold and Undo. True
+    /// when it went; false leaves the words where they were and says why.
+    public func quickReply(to id: ConversationID, text: String) async -> Bool {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return false }
+        do {
+            var draft = try await service.newDraft(.reply(id))
+            guard !draft.to.isEmpty else {
+                notices.post(Notice("There's no one to reply to here."))
+                return false
+            }
+            draft.body = Signature.starting(words, signature: signature(draft.accountID))
+            let hold = try await service.send(draft)
+            notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold))
+            if conversation?.id == id { await conversation?.load() }
+            return true
+        } catch {
+            notices.post(Notice(Self.sentence(error)))
+            return false
+        }
+    }
+
     /// The sheet put away: what was written is kept as a draft ("Draft saved"); an empty one goes.
     public func putAway(_ model: ComposeModel) async {
         guard compose === model else { return }

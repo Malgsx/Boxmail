@@ -72,4 +72,54 @@ final class PushMac: HTTPTransport, @unchecked Sendable {
         #expect(PushLink.target(id) == target)
         #expect(PushLink.accountID(target) == InboxUI.AccountID("nightmail"))
     }
+
+    @Test func aLinkAppendsToTheRegistrationWithoutRevivingExpiredHandoffs() async throws {
+        let mac = PushMac()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let kept = try #require(LinkHandoff(url: "https://example.com/kept", now: now))
+        let expired = try #require(LinkHandoff(url: "https://example.com/expired", now: now.addingTimeInterval(-601)))
+        let registration = PushPreferences(handoffs: [expired, kept])
+        mac.answer = try JSONSerialization.data(withJSONObject: ["registration": ["prefs": registration.jsonObject()]])
+        let client = PushClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
+        let request = LinkHandoffRequest(url: URL(string: "https://example.com/checkout?q=1")!, title: "Checkout",
+                                         from: "sender@example.com", subject: "Order")
+        try await client.requestHandoff(request, token: Data([1]), environment: .production, topic: "x",
+                                        prefs: PushPreferences(previews: false), now: now)
+        #expect(mac.requests.map(\.httpMethod) == ["GET", "PUT"])
+        let body = try #require(mac.requests.last?.httpBody)
+        struct Body: Decodable { var prefs: PushPreferences }
+        let prefs = try JSONDecoder().decode(Body.self, from: body).prefs
+        #expect(!prefs.previews)
+        #expect(prefs.handoffs.count == 2 && prefs.handoffs.first == kept)
+        let added = try #require(prefs.handoffs.last)
+        #expect(added.url == request.url.absoluteString && added.title == request.title)
+        #expect(added.from == request.from && added.subject == request.subject)
+        #expect(added.at == 1_800_000_000_000)
+    }
+
+    @Test func aLinkCannotCreateARegistrationAndAnOlderMacIsReported() async throws {
+        let mac = PushMac()
+        let client = PushClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
+        let request = LinkHandoffRequest(url: URL(string: "https://example.com/")!)
+        await #expect(throws: PushClientError.notRegistered) {
+            try await client.requestHandoff(request, token: Data([1]), environment: .production, topic: "x", prefs: PushPreferences())
+        }
+        mac.status = 404
+        await #expect(throws: PushClientError.unsupported) {
+            try await client.requestHandoff(request, token: Data([1]), environment: .production, topic: "x", prefs: PushPreferences())
+        }
+        #expect(mac.requests.map(\.httpMethod) == ["GET", "GET"])
+    }
+
+    @Test func anOrdinaryRegistrationWriteAlsoExpiresHandoffs() async throws {
+        let mac = PushMac()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expired = try #require(LinkHandoff(url: "https://example.com/expired", now: now.addingTimeInterval(-601)))
+        let client = PushClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
+        try await client.register(token: Data([1]), environment: .production, topic: "x",
+                                  prefs: PushPreferences(handoffs: [expired]), now: now)
+        let body = try #require(mac.requests.last?.httpBody)
+        let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect((object["prefs"] as? [String: Any])?["handoffs"] == nil)
+    }
 }

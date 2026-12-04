@@ -23,6 +23,8 @@ public enum PushClientError: Error, Equatable {
     /// The Mac's Inbox is a version without push registrations.
     case unsupported
     case refused(Int)
+    case notRegistered
+    case invalidHandoffLink
 }
 
 /// This iPhone's push registration on the paired Mac (`/api/push`): where its notifications go
@@ -64,15 +66,36 @@ public actor PushClient {
     }
 
     /// Leaves (or replaces) this iPhone's registration.
-    public func register(token: Data, environment: PushEnvironment, topic: String, prefs: PushPreferences) async throws {
-        let body = try Self.body(token: token, environment: environment, topic: topic, prefs: prefs)
+    public func register(token: Data, environment: PushEnvironment, topic: String, prefs: PushPreferences,
+                         now: Date = Date()) async throws {
+        var current = prefs
+        current.pruneHandoffs(now: now)
+        try current.fitHandoffsToRegistration()
+        let body = try Self.body(token: token, environment: environment, topic: topic, prefs: current)
         let (_, head) = try await transport.data(for: try await request("PUT", body: body))
         try check(head)
     }
 
+    /// Appends to the existing registration, never creates one on behalf of a handoff.
+    /// The caller serializes this with its other registration writes.
+    public func requestHandoff(_ link: LinkHandoffRequest, token: Data, environment: PushEnvironment,
+                               topic: String, prefs: PushPreferences, now: Date = Date()) async throws {
+        guard LinkPreviews.opensDirectly(link.url),
+              let handoff = LinkHandoff(url: link.url.absoluteString, title: link.title,
+                                        from: link.from, subject: link.subject, now: now) else {
+            throw PushClientError.invalidHandoffLink
+        }
+        guard let kept = try await preferences() else { throw PushClientError.notRegistered }
+        var outgoing = prefs
+        outgoing.replaceHandoffs(with: kept)
+        outgoing.pruneHandoffs(now: now)
+        outgoing.appendHandoff(handoff)
+        try await register(token: token, environment: environment, topic: topic, prefs: outgoing, now: now)
+    }
+
     static func body(token: Data, environment: PushEnvironment, topic: String, prefs: PushPreferences) throws -> Data {
         let object: [String: Any] = ["token": hex(token), "environment": environment.rawValue, "topic": topic, "prefs": try prefs.jsonObject()]
-        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     /// Takes it away (notifications off, or forgetting the Mac).

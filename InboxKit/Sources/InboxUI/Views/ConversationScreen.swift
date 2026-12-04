@@ -5,6 +5,7 @@ import SwiftUI
 struct ConversationScreen: View {
     let model: ConversationModel
     let inbox: InboxModel
+    var onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil
     @Environment(\.palette) private var palette
     @Environment(\.openURL) private var openURL
     /// "Most recent message on top" (Settings).
@@ -32,7 +33,16 @@ struct ConversationScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 NoticeHost(center: inbox.notices)
-                if let c = model.conversation { replyBar(c) }
+                if let c = model.conversation {
+                    if asThread && inbox.canSend(from: c.accountID) {
+                        ThreadReplyBar(placeholder: Words.replyTo(c.replyTarget?.displayName ?? ""),
+                                       send: { await inbox.quickReply(to: c.id, text: $0) },
+                                       openComposer: { Task { await inbox.reply(to: c.id) } },
+                                       forward: { Task { await inbox.forward(c.id) } })
+                    } else {
+                        replyBar(c)
+                    }
+                }
             }
         }
         .accessibilityAction(.escape) { inbox.closeConversation() }
@@ -105,7 +115,14 @@ struct ConversationScreen: View {
                                 ThreadBubble(message: message, clock: inbox.clock,
                                              showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
                                              showFull: { inFull.insert(message.id) },
-                                             openLink: { url in if model.cardTapped(url) { openURL(url) } })
+                                             openLink: { url in if model.cardTapped(url) { openURL(url) } },
+                                             subject: c.subject,
+                                             onHandOffLink: onHandOffLink.map { send in
+                                                 let action: @MainActor (LinkHandoffRequest) async -> Void = { request in
+                                                     await model.handOffLink(request, using: send)
+                                                 }
+                                                 return action
+                                             })
                             } else {
                                 OpenMessageView(message: message, model: model, clock: inbox.clock,
                                                 canFold: inFull.contains(message.id),
