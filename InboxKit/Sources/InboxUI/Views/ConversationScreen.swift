@@ -9,6 +9,7 @@ struct ConversationScreen: View {
     @Environment(\.palette) private var palette
     @Environment(\.openURL) private var openURL
     /// "Most recent message on top" (Settings).
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(MessageOrder.key) private var newestFirst = MessageOrder.defaultValue
     @AppStorage(ThreadStyle.key) private var asThread = ThreadStyle.defaultValue
     /// Messages the person asked to see in full while reading as a thread.
@@ -141,6 +142,8 @@ struct ConversationScreen: View {
                         }
                         .padding(.top, index == 0 ? 10 : 0)
                         .id(message.id)
+                        // A message that arrives while the thread is open rises into place.
+                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                     }
                     Color.clear.frame(height: 16).id("thread-end")
                 }
@@ -149,8 +152,12 @@ struct ConversationScreen: View {
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            .animation(Motion.rows(reduceMotion), value: c.messages.map(\.id))
             .onAppear { proxy.scrollTo("thread-end", anchor: .bottom) }
-            .onChange(of: c.messages.count) { _, _ in proxy.scrollTo("thread-end", anchor: .bottom) }
+            .onChange(of: c.messages.count) { _, _ in
+                // The thread follows the new message down, at the pace it comes in.
+                withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("thread-end", anchor: .bottom) }
+            }
         }
     }
 
