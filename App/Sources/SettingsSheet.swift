@@ -16,6 +16,7 @@ struct SettingsSheet: View {
     private let newName = State(initialValue: "")
     private let renameProblem = State<String?>(initialValue: nil)
     private let newestFirst = AppStorage(wrappedValue: MessageOrder.defaultValue, MessageOrder.key)
+    private let asThread = AppStorage(wrappedValue: ThreadStyle.defaultValue, ThreadStyle.key)
     private let defaultSender = AppStorage(wrappedValue: "", DefaultSender.key)
 
     init(session: AppSession) {
@@ -62,7 +63,9 @@ struct SettingsSheet: View {
                 NotificationsSection(accounts: accounts.wrappedValue)
                 Section("This iPhone") {
                     LabeledContent("Name", value: session.deviceName)
+                    Toggle(ThreadStyle.title, isOn: asThread.projectedValue)
                     Toggle(MessageOrder.title, isOn: newestFirst.projectedValue)
+                        .disabled(asThread.wrappedValue)
                     let senders = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
                     if senders.count > 1 {
                         Picker(DefaultSender.title, selection: defaultSender.projectedValue) {

@@ -9,6 +9,9 @@ struct ConversationScreen: View {
     @Environment(\.openURL) private var openURL
     /// "Most recent message on top" (Settings).
     @AppStorage(MessageOrder.key) private var newestFirst = MessageOrder.defaultValue
+    @AppStorage(ThreadStyle.key) private var asThread = ThreadStyle.defaultValue
+    /// Messages the person asked to see in full while reading as a thread.
+    @State private var inFull: Set<MessageID> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,7 +23,9 @@ struct ConversationScreen: View {
             case .failed(let why):
                 EmptyLine(text: why, action: (Words.tryAgain, { Task { await model.load() } }))
             case .loaded:
-                if let c = model.conversation { messages(c) }
+                if let c = model.conversation {
+                    if asThread { thread(c) } else { messages(c) }
+                }
             }
         }
         .background(palette.page)
@@ -81,6 +86,48 @@ struct ConversationScreen: View {
         }
         .padding(.horizontal, 6)
         .frame(minHeight: 48)
+    }
+
+    /// The conversation as a thread: oldest at the top, open at the newest, each message a
+    /// bubble; one that's long, formatted only, or asked for in full shows whole on a card.
+    private func thread(_ c: Conversation) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text(c.subject)
+                        .inboxFont(.subject, weight: 650)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    meta(c)
+                    ForEach(Array(c.messages.enumerated()), id: \.element.id) { index, message in
+                        Group {
+                            if ThreadStyle.isBubble(message) && !inFull.contains(message.id) {
+                                ThreadBubble(message: message, clock: inbox.clock,
+                                             showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
+                                             showFull: { inFull.insert(message.id) })
+                            } else {
+                                OpenMessageView(message: message, model: model, clock: inbox.clock,
+                                                canFold: inFull.contains(message.id),
+                                                fold: { inFull.remove(message.id) },
+                                                retry: { Task { await model.retry(message.id) } })
+                                    .padding(14)
+                                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+                            }
+                        }
+                        .padding(.top, index == 0 ? 10 : 0)
+                        .id(message.id)
+                    }
+                    Color.clear.frame(height: 16).id("thread-end")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .onAppear { proxy.scrollTo("thread-end", anchor: .bottom) }
+            .onChange(of: c.messages.count) { _, _ in proxy.scrollTo("thread-end", anchor: .bottom) }
+        }
     }
 
     private func messages(_ c: Conversation) -> some View {
