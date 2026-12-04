@@ -117,6 +117,14 @@ public final class ConversationModel {
         }
     }
 
+    /// A link card tapped: true when it may open now; otherwise the person is asked first.
+    public func cardTapped(_ url: URL) -> Bool {
+        if LinkPreviews.opensDirectly(url) { return true }
+        let check = MailLink(url: url)
+        if check.opens == .browser { pendingLink = check }
+        return false
+    }
+
     public func toggle(_ message: MessageID) {
         if unfolded.contains(message) { unfolded.remove(message) } else { unfolded.insert(message) }
     }

@@ -104,7 +104,8 @@ struct ConversationScreen: View {
                             if ThreadStyle.isBubble(message) && !inFull.contains(message.id) {
                                 ThreadBubble(message: message, clock: inbox.clock,
                                              showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
-                                             showFull: { inFull.insert(message.id) })
+                                             showFull: { inFull.insert(message.id) },
+                                             openLink: { url in if model.cardTapped(url) { openURL(url) } })
                             } else {
                                 OpenMessageView(message: message, model: model, clock: inbox.clock,
                                                 canFold: inFull.contains(message.id),

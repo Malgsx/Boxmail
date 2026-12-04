@@ -9,11 +9,18 @@ struct ThreadBubble: View {
     /// The sender's name over the bubble (left out when the one before was theirs too).
     let showsName: Bool
     let showFull: () -> Void
+    var openLink: (URL) -> Void = { _ in }
+    @AppStorage(LinkPreviews.key) private var previews = LinkPreviews.defaultValue
     @Environment(\.palette) private var palette
 
     private var text: String {
         if case .text(let t) = message.body { return ThreadStyle.own(t) }
         return ""
+    }
+
+    private var cuts: Bool {
+        if case .text(let t) = message.body { return ThreadStyle.cuts(t) }
+        return false
     }
 
     var body: some View {
@@ -36,6 +43,25 @@ struct ThreadBubble: View {
                 .contextMenu {
                     Button(action: showFull) { Label("Show full message", systemImage: "doc.plaintext") }
                 }
+            if cuts {
+                // The signature or the quoted reply was left out: the whole message is a tap away.
+                Button(action: showFull) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.faint)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 28)
+                        .background(palette.fill, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show full message")
+            }
+            if previews, case .text(let whole) = message.body {
+                ForEach(LinkPreviews.links(in: whole), id: \.self) { url in
+                    LinkCard(url: url) { openLink(url) }
+                }
+            }
             ForEach(message.attachments) { file in
                 AttachmentRow(file: file).frame(maxWidth: 300)
             }

@@ -17,6 +17,7 @@ struct SettingsSheet: View {
     private let renameProblem = State<String?>(initialValue: nil)
     private let newestFirst = AppStorage(wrappedValue: MessageOrder.defaultValue, MessageOrder.key)
     private let asThread = AppStorage(wrappedValue: ThreadStyle.defaultValue, ThreadStyle.key)
+    private let linkPreviews = AppStorage(wrappedValue: LinkPreviews.defaultValue, LinkPreviews.key)
     private let defaultSender = AppStorage(wrappedValue: "", DefaultSender.key)
 
     init(session: AppSession) {
@@ -64,6 +65,8 @@ struct SettingsSheet: View {
                 Section("This iPhone") {
                     LabeledContent("Name", value: session.deviceName)
                     Toggle(ThreadStyle.title, isOn: asThread.projectedValue)
+                    Toggle(LinkPreviews.title, isOn: linkPreviews.projectedValue)
+                        .disabled(!asThread.wrappedValue)
                     Toggle(MessageOrder.title, isOn: newestFirst.projectedValue)
                         .disabled(asThread.wrappedValue)
                     let senders = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
