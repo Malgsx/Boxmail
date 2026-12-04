@@ -44,6 +44,18 @@ import Testing
         #expect(ThreadStyle.parts("Sounds good.\n\nCall me on 555-010-0199\nafter five").signature == nil)
     }
 
+    /// A table signature turned to text (pipes, "[photo]", numbered links) is a signature too.
+    @Test func tableSignatureIsLeftOutAndTidied() {
+        let sig = "[photo]|**Jordan Example **\n|Business Analyst\n|\n\n|[555-010-0199][1]\n|| [jordan@x.example][2]\n\n|\n\n|[][3]\n\n[1]: tel:555-010-0199\n[2]: mailto:jordan@x.example\n[3]: https://social.example/in/jordan"
+        let mail = "Hiiiiii\n\n" + sig
+        #expect(ThreadStyle.own(mail) == "Hiiiiii")
+        #expect(ThreadStyle.cuts(mail))
+        #expect(LinkPreviews.links(in: mail).isEmpty)
+        #expect(ThreadStyle.own(sig) == "Jordan Example\nBusiness Analyst\n\n555-010-0199\njordan@x.example")
+        // A table in what was written (one line) isn't taken for a signature.
+        #expect(ThreadStyle.parts("Totals below\n|A|B|").signature == nil)
+    }
+
     @Test func bubbleTextHasLiveShortLinks() {
         let shown = ThreadStyle.display("See https://www.shop.example/cart/ or mail ana@x.example")
         #expect(String(shown.characters) == "See shop.example/cart or mail ana@x.example")

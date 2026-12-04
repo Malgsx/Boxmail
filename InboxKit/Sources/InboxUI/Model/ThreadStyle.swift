@@ -39,11 +39,40 @@ public enum ThreadStyle {
         var body = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         var signature = signed.map { $0.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) }
         if signature?.isEmpty == true { signature = nil }
-        if signature == nil, let cut = closingBlock(body) {
+        if signature == nil, let cut = markupBlock(body) ?? closingBlock(body) {
             signature = String(body[cut...]).trimmingCharacters(in: .whitespacesAndNewlines)
             body = String(body[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return (body, signature)
+    }
+
+    /// Where a formatted signature turned to text starts: the run of lines at the end that are
+    /// table and link leftovers ("|Business Analyst", "[photo]|**Name**", "[555-0100][1]",
+    /// "[1]: tel:555-0100"), two or more of them, after what was written.
+    private static func markupBlock(_ body: String) -> String.Index? {
+        var lines: [(start: String.Index, text: Substring)] = []
+        var at = body.startIndex
+        for line in body.split(separator: "\n", omittingEmptySubsequences: false) {
+            lines.append((at, line))
+            at = body.index(at, offsetBy: line.count + 1, limitedBy: body.endIndex) ?? body.endIndex
+        }
+        func leftover(_ line: Substring) -> Bool {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            return l.hasPrefix("|") || l.hasPrefix("[photo]") || l.hasPrefix("[image")
+                || l.range(of: #"\]\[\d+\]"#, options: .regularExpression) != nil
+                || l.range(of: #"^\[\d+\]:\s"#, options: .regularExpression) != nil
+        }
+        var first: Int?
+        var count = 0
+        for i in lines.indices.reversed() {
+            let blank = lines[i].text.trimmingCharacters(in: .whitespaces).isEmpty
+            if blank { continue }
+            guard leftover(lines[i].text) else { break }
+            first = i
+            count += 1
+        }
+        guard let first, count >= 2 else { return nil }
+        return lines[first].start
     }
 
     /// Where a signature without the "--" line starts: the last paragraph, when it reads as a
@@ -79,6 +108,14 @@ public enum ThreadStyle {
         var out = text.replacingOccurrences(of: #"(?m)^[ \t]*<(?:tel|mailto|sms):[^>\s]*>[ \t]*\n"#, with: "", options: .regularExpression)
         out = out.replacingOccurrences(of: #"[ \t]*<(?:tel|mailto|sms):[^>\s]*>"#, with: "", options: .regularExpression)
         out = out.replacingOccurrences(of: #"<(https?://[^>\s]+)>"#, with: "$1", options: .regularExpression)
+        // A table and its links turned to text: "|" at a line's start, "[photo]", "**bold**",
+        // "[words][1]" with "[1]: address" lines under it.
+        out = out.replacingOccurrences(of: #"(?m)^[ \t]*\[\d+\]:[ \t]*\S*[ \t]*$"#, with: "", options: .regularExpression)
+        out = out.replacingOccurrences(of: #"\[(?:photo|image[^\]\n]*)\]"#, with: "", options: [.regularExpression, .caseInsensitive])
+        out = out.replacingOccurrences(of: #"\[([^\]\n]*)\]\[\d+\]"#, with: "$1", options: .regularExpression)
+        out = out.replacingOccurrences(of: #"\*\*([^*\n]+?)\s*\*\*"#, with: "$1", options: .regularExpression)
+        out = out.replacingOccurrences(of: #"(?m)^[ \t]*(?:\|[ \t]*)+"#, with: "", options: .regularExpression)
+        out = out.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
         return out.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
