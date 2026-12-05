@@ -10,6 +10,7 @@ struct ConversationScreen: View {
     @Environment(\.openURL) private var openURL
     /// "Most recent message on top" (Settings).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(MessageOrder.key) private var newestFirst = MessageOrder.defaultValue
     @AppStorage(ThreadStyle.key) private var asThread = ThreadStyle.defaultValue
     /// Messages the person asked to see in full while reading as a thread.
@@ -47,8 +48,12 @@ struct ConversationScreen: View {
             }
         }
         .accessibilityAction(.escape) { inbox.closeConversation() }
-        // Receipts refresh every 20 seconds while this is on screen, and stop when it closes.
-        .task(id: model.id) { await model.followReceipts() }
+        // Receipts refresh every 5 seconds while this is on screen and the app is in front; they
+        // pause under the drawer or the composer and in the background, and look again at once
+        // when it's back.
+        .task(id: ReceiptFollowing(conversation: model.id, on: receiptsShowing)) {
+            if receiptsShowing { await model.followReceipts() }
+        }
         .animation(Motion.fade(reduceMotion), value: model.receipts)
         // A link in a formatted message opens only once the person has seen where it goes.
         .alert(Words.openLinkTitle, isPresented: Binding(get: { model.pendingLink != nil }, set: { if !$0 { model.pendingLink = nil } }),
@@ -216,6 +221,11 @@ struct ConversationScreen: View {
                 if let anchor = model.scrollAnchor(newestFirst: newestFirst) { proxy.scrollTo(anchor, anchor: .top) }
             }
         }
+    }
+
+    /// The conversation is what the person is looking at.
+    private var receiptsShowing: Bool {
+        scenePhase == .active && !inbox.drawerOpen && inbox.compose == nil
     }
 
     /// Whether the person's sent message was opened, when the Mac tracks it (nothing otherwise).
@@ -503,4 +513,11 @@ struct AttachmentRow: View {
         f.isAdaptive = true
         return f.string(fromByteCount: Int64(bytes))
     }
+}
+
+/// What the receipts' polling follows: a new conversation, or it coming into or out of view,
+/// starts it again (or stops it).
+private struct ReceiptFollowing: Equatable {
+    let conversation: ConversationID
+    let on: Bool
 }

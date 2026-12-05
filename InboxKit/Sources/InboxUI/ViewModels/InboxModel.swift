@@ -16,7 +16,8 @@ public final class InboxModel {
     public let drawerOrder: DrawerOrder
     /// Read receipts for sent mail (nil: none shown).
     @ObservationIgnored public var receiptSource: (any ReceiptSource)?
-    @ObservationIgnored var receiptInterval: Duration = .seconds(20)
+    @ObservationIgnored var receiptInterval: Duration = .seconds(5)
+    @ObservationIgnored var receiptBackoff: Duration = .seconds(15)
     public private(set) var clock: MailClock
     @ObservationIgnored private let clockSource: @MainActor () -> MailClock
     @ObservationIgnored private let preferredSender: @MainActor () -> AccountID?
@@ -115,6 +116,8 @@ public final class InboxModel {
         case .list: await reloadList(keepingCount: true)
         case .conversation(let id):
             if conversation?.id == id { await conversation?.load() }
+        case .receipts(let id):
+            if conversation?.id == id { await conversation?.refreshReceipts() }
         case .sent: break
         }
     }
@@ -380,7 +383,7 @@ public final class InboxModel {
         }
         searching = false
         let model = ConversationModel(id: row.id, service: service, parent: self,
-                                      receipts: receiptSource, receiptInterval: receiptInterval)
+                                      receipts: receiptSource, receiptInterval: receiptInterval, receiptBackoff: receiptBackoff)
         conversation = model
         await model.load()
         if row.unread && !row.readOnly { await setRead(row.id, read: true) }

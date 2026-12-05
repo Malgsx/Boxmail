@@ -300,7 +300,12 @@ public actor LiveMailService: MailService {
             revision = max(revision, c.revision)
             if c.directory { enqueue(.directory, .connection) }
             if c.list { enqueue(.list) }
-            if let open, let key = LiveID.key(open), c.touches(key) { enqueue(.conversation(open)) }
+            if let open, let key = LiveID.key(open) {
+                // Any notice naming the open conversation may be a receipt that changed (the Mac
+                // sends one then, with or without new messages): its receipts are read at once.
+                if c.threads.contains(key) || (c.wholeAccount && c.accounts.contains(key.account)) { enqueue(.receipts(open)) }
+                if c.touches(key) { enqueue(.conversation(open)) }
+            }
         case .notice(.account(let account, let state, _)):
             if var page = dir, let i = page.accounts.firstIndex(where: { $0.id == account }) {
                 page.accounts[i].sync = state

@@ -194,3 +194,30 @@ import InboxUI
     let encoded = try JSONEncoder().encode(plain)
     #expect(!String(decoding: encoded, as: UTF8.self).contains("ask_receipt"))
 }
+
+/// The Mac sends the conversation's change notice when a receipt changes. With no new messages
+/// (no `reader`), the open conversation's receipts are read; with them, both.
+@Test func aReceiptNoticeReadsTheOpenConversationsReceipts() async throws {
+    let mac = FakeMac { name, command, _ in standard(name, command) }
+    let live = service(mac)
+    let open = LiveID.conversation(WireKey(account: WireAccountID("work"), id: WireConversationID("t1")))
+    _ = try await live.conversation(open)
+    let log = ChangeLog()
+    await log.follow(live)
+    #expect(await eventually { await live.streamState == .up })
+    await log.clear()
+    mac.push(#"{"type":"notice","notice":{"Changed":{"revision":40,"accounts":["work"],"threads":[{"account":"work","id":"t1"}],"directory":false,"list":false,"reader":false,"whole_account":false}}}"#)
+    #expect(await eventually { await log.contains(.receipts(open)) })
+    #expect(await !log.contains(.conversation(open)), "the messages were reloaded for a receipt")
+    await log.clear()
+    mac.push(#"{"type":"notice","notice":{"Changed":{"revision":41,"accounts":["work"],"threads":[{"account":"work","id":"t1"}],"directory":false,"list":true,"reader":true,"whole_account":false}}}"#)
+    #expect(await eventually { await log.contains(.conversation(open)) })
+    #expect(await log.contains(.receipts(open)))
+    await log.clear()
+    // Another conversation's notice: nothing for this one.
+    mac.push(#"{"type":"notice","notice":{"Changed":{"revision":42,"accounts":["work"],"threads":[{"account":"work","id":"t9"}],"directory":false,"list":true,"reader":true,"whole_account":false}}}"#)
+    #expect(await eventually { await log.contains(.list) })
+    #expect(await !log.contains(.receipts(open)))
+    #expect(await !log.contains(.conversation(open)))
+    await log.stop()
+}

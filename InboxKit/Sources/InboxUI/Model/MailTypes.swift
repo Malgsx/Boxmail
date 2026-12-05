@@ -471,6 +471,9 @@ public enum MailChange: Sendable, Hashable {
     case directory
     case list
     case conversation(ConversationID)
+    /// What's known about mail the person sent in this conversation may have changed (read
+    /// receipts), even when its messages didn't.
+    case receipts(ConversationID)
     case connection
     /// A message left its hold and went.
     case sent(OutgoingID)

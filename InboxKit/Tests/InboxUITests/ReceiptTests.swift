@@ -9,15 +9,27 @@ actor ScriptedReceipts: ReceiptSource {
     var setResult: Result<Void, any Error> = .success(())
     private(set) var asked = 0
     private(set) var sets: [Bool] = []
+    /// How long each answer takes, and the most asked at once.
+    var delay: Duration = .zero
+    private(set) var inFlight = 0
+    private(set) var mostAtOnce = 0
     private(set) var askSets: [Bool] = []
 
     init(_ answers: [Result<[MessageReceipt], any Error>]) { self.answers = answers }
 
     func receipts(for conversation: ConversationID) async throws -> [MessageReceipt] {
         asked += 1
+        inFlight += 1
+        mostAtOnce = max(mostAtOnce, inFlight)
+        defer { inFlight -= 1 }
+        // Which answer is decided when asked, not when answered.
         let next = answers.count > 1 ? answers.removeFirst() : answers[0]
+        if delay > .zero { try? await Task.sleep(for: delay) }
         return try next.get()
     }
+
+    func setDelay(_ d: Duration) { delay = d }
+    func replaceAnswers(_ a: [Result<[MessageReceipt], any Error>]) { answers = a }
 
     func settings() async throws -> ReceiptSettings { try enabled.get() }
 
@@ -420,5 +432,188 @@ func settled(_ check: @MainActor () -> Bool) async -> Bool {
         }
         #expect(seen == ["Replied 11:21 · Ana · not delivered to 1", "Read 11:01", "Delivered", "Not delivered",
                          "Read receipt requested", "Opened 2 times · last 11:35", "Not opened yet", "Opened (may be automatic)"])
+    }
+}
+
+/// Polling every 5 seconds (here, milliseconds), and the refetch after a reload.
+@MainActor
+@Suite struct ReceiptPollingTests {
+    private func sent(_ id: String, tracked: Bool = true, asked: Bool = false, status: MessageReceipt.Status? = .sent) -> MessageReceipt {
+        MessageReceipt(message: MessageID(id), sentAt: fixedNow, count: 0, tracked: tracked, asked: asked, status: status)
+    }
+
+    /// The demo's "Saturday?" (one message from the person) open, with this source.
+    private func open(_ source: ScriptedReceipts, interval: Duration = .milliseconds(10), backoff: Duration = .milliseconds(200)) async -> (InboxModel, ConversationModel) {
+        let inbox = InboxModel(service: demo(), clock: { gbClock() }, now: { fixedNow })
+        inbox.receiptSource = source
+        inbox.receiptInterval = interval
+        inbox.receiptBackoff = backoff
+        await inbox.start()
+        await inbox.open(inbox.rows.first { $0.subject == "Saturday?" }!)
+        return (inbox, inbox.conversation!)
+    }
+
+    private func mine(_ c: ConversationModel) -> MessageID { c.conversation!.messages.last { $0.isMe }!.id }
+
+    /// Until opening has settled (marking it read makes the demo announce a change, which reads
+    /// the receipts once more): nothing out, and no new request for a while.
+    private func quiet(_ c: ConversationModel, _ source: ScriptedReceipts) async {
+        var last = -1
+        for _ in 0..<100 {
+            let now = await source.asked
+            if now == last && !c.receiptsInFlight { return }
+            last = now
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    @Test func theDefaultsAreFiveAndFifteenSeconds() {
+        let inbox = InboxModel(service: demo())
+        #expect(inbox.receiptInterval == .seconds(5) && inbox.receiptBackoff == .seconds(15))
+    }
+
+    @Test func neverTwoRequestsAtOnce() async throws {
+        let source = ScriptedReceipts([.success([sent("x")])])
+        await source.setDelay(.milliseconds(40))
+        let (_, c) = await open(source, interval: .milliseconds(5))
+        let follow = Task { await c.followReceipts() }
+        // Reloads and change notices while a slow request is out don't add requests.
+        for _ in 0..<5 {
+            try await Task.sleep(for: .milliseconds(15))
+            Task { await c.refreshReceipts() }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        follow.cancel()
+        await follow.value
+        #expect(await source.mostAtOnce == 1, "two requests were out at once")
+        #expect(await source.asked >= 3)
+    }
+
+    @Test func threeFailuresSlowItDownAndASuccessSpeedsItUp() async throws {
+        let source = ScriptedReceipts([.success([sent("x")])])
+        let (_, c) = await open(source)
+        let ok = await settled { !c.receipts.isEmpty }
+        #expect(ok)
+        #expect(c.nextReceiptWait == .milliseconds(10))
+        await source.replaceAnswers([.failure(URLError(.timedOut))])
+        for _ in 0..<2 { await c.refreshReceipts() }
+        #expect(c.nextReceiptWait == .milliseconds(10), "slowed down before three failures")
+        await c.refreshReceipts()
+        #expect(c.nextReceiptWait == .milliseconds(200))
+        // And while it's slow, it really asks less.
+        let before = await source.asked
+        let follow = Task { await c.followReceipts() }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await source.asked - before <= 2, "kept asking every few milliseconds after failing")
+        follow.cancel()
+        await follow.value
+        await source.replaceAnswers([.success([sent("x")])])
+        await c.refreshReceipts()
+        #expect(c.nextReceiptWait == .milliseconds(10), "a success didn't bring it back")
+    }
+
+    @Test func nothingTrackedOrAskedNothingPolled() async throws {
+        // A sent message the Mac knows of, with no picture and no read receipt asked for.
+        let source = ScriptedReceipts([.success([sent("x", tracked: false, asked: false, status: .delivered)])])
+        let (_, c) = await open(source)
+        #expect(await source.waitForAsks(1))
+        let ok = await settled { !c.receipts.isEmpty }
+        #expect(ok && !c.receiptsWorthPolling)
+        let follow = Task { await c.followReceipts() }
+        try await Task.sleep(for: .milliseconds(80))
+        follow.cancel()
+        await follow.value
+        #expect(await source.asked == 1, "polled a conversation with nothing to learn")
+        // A reload still reads them, and if a tracked one turns up, polling picks up.
+        await source.replaceAnswers([.success([sent("x", asked: true)])])
+        await c.load()
+        #expect(await source.waitForAsks(2))
+        let worth = await settled { c.receiptsWorthPolling }
+        #expect(worth)
+        let again = Task { await c.followReceipts() }
+        #expect(await source.waitForAsks(4), "didn't poll once there was something to learn")
+        again.cancel()
+        await again.value
+    }
+
+    @Test func comingBackLooksAtOnce() async throws {
+        let source = ScriptedReceipts([.success([sent("x")])])
+        let (_, c) = await open(source, interval: .seconds(60))
+        #expect(await source.waitForAsks(1))
+        // Away for a while (the task was cancelled), then back.
+        try await Task.sleep(for: .milliseconds(2_100))
+        let follow = Task { await c.followReceipts() }
+        #expect(await source.waitForAsks(2), "no look when the conversation came back")
+        follow.cancel()
+        await follow.value
+    }
+
+    @Test func aChangeNoticeReadsTheReceiptsEvenWhenTheMessagesDidntChange() async throws {
+        let source = ScriptedReceipts([.success([sent("x")])])
+        let (inbox, c) = await open(source, interval: .seconds(60))
+        #expect(await source.waitForAsks(1))
+        await quiet(c, source)
+        let base = await source.asked
+        let id = mine(c)
+        await source.replaceAnswers([.success([MessageReceipt(message: id, sentAt: fixedNow, count: 0, status: .read, statusAt: fixedNow)])])
+        let messages = c.conversation?.messages
+        await inbox.handle(.receipts(c.id))
+        #expect(await source.asked == base + 1)
+        #expect(c.receipts[id]?.status == .read)
+        #expect(c.conversation?.messages == messages, "the messages were reloaded for a receipt")
+        // Another conversation's notice reads nothing here.
+        await inbox.handle(.receipts(ConversationID("elsewhere")))
+        #expect(await source.asked == base + 1)
+    }
+
+    @Test func aReplyArrivingTurnsNotOpenedIntoReplied() async throws {
+        let s = demo()
+        let inbox = InboxModel(service: s, clock: { gbClock() }, now: { fixedNow })
+        let source = ScriptedReceipts([.success([])])
+        inbox.receiptSource = source
+        inbox.receiptInterval = .seconds(60)
+        await inbox.start()
+        await inbox.open(inbox.rows.first { $0.subject == "Pip's party on Saturday" }!)
+        let c = inbox.conversation!
+        let id = mine(c)
+        await quiet(c, source)
+        await source.replaceAnswers([.success([MessageReceipt(message: id, sentAt: fixedNow, count: 0, status: .sent)])])
+        await c.refreshReceipts()
+        #expect(ReceiptWords.line(c.receipts[id]!, clock: gbClock())?.text == "Not opened yet")
+        // The reply comes in: the Mac says so with the conversation's notice, the thread reloads,
+        // and the receipts are read after it (no poll in sight: it's a minute away here).
+        let replied = MessageReceipt(message: id, sentAt: fixedNow, count: 0, status: .replied, statusAt: fixedNow.addingTimeInterval(-60))
+        await source.replaceAnswers([.success([replied])])
+        await inbox.handle(.conversation(c.id))
+        let ok = await settled { c.receipts[id]?.status == .replied }
+        #expect(ok)
+        #expect(ReceiptWords.line(c.receipts[id]!, clock: gbClock())?.text == "Replied 11:40")
+    }
+
+    @Test func anAnswerStartedBeforeTheReplyIsntTheLastWord() async throws {
+        let s = demo()
+        let inbox = InboxModel(service: s, clock: { gbClock() }, now: { fixedNow })
+        let source = ScriptedReceipts([.success([])])
+        inbox.receiptSource = source
+        inbox.receiptInterval = .seconds(60)
+        await inbox.start()
+        await inbox.open(inbox.rows.first { $0.subject == "Pip's party on Saturday" }!)
+        let c = inbox.conversation!
+        let id = mine(c)
+        #expect(await source.waitForAsks(1))
+        await quiet(c, source)
+        // A slow poll goes out while it's still "sent"; the reply lands and the thread reloads
+        // while it's out. The Mac's next answer says "replied".
+        await source.setDelay(.milliseconds(60))
+        await source.replaceAnswers([.success([MessageReceipt(message: id, sentAt: fixedNow, count: 0, status: .sent)]),
+                                     .success([MessageReceipt(message: id, sentAt: fixedNow, count: 0, status: .replied, statusAt: fixedNow)])])
+        let slow = Task { await c.refreshReceipts() }
+        try await Task.sleep(for: .milliseconds(10))
+        await inbox.handle(.conversation(c.id))
+        await slow.value
+        let ok = await settled { c.receipts[id]?.status == .replied }
+        let asked = await source.asked
+        #expect(ok, "the answer from before the reply was left standing: asked \(asked), status \(String(describing: c.receipts[id]?.status)), in flight \(c.receiptsInFlight)")
+        #expect(await source.mostAtOnce == 1)
     }
 }

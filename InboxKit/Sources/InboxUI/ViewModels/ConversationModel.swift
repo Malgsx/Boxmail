@@ -24,36 +24,81 @@ public final class ConversationModel {
     @ObservationIgnored private var unreadAtOpen: Set<MessageID>?
     @ObservationIgnored let service: any MailService
     @ObservationIgnored weak var parent: InboxModel?
-    /// Read receipts for the person's own sent messages here, by message (tracked ones only).
+    /// Read receipts for the person's own sent messages here, by message.
     public private(set) var receipts: [MessageID: MessageReceipt] = [:]
     @ObservationIgnored let receiptSource: (any ReceiptSource)?
     @ObservationIgnored let receiptInterval: Duration
+    @ObservationIgnored let receiptBackoff: Duration
+    /// A request for the receipts is out.
+    @ObservationIgnored private(set) var receiptsInFlight = false
+    /// Something asked for the receipts while a request was out: they're read once more after it,
+    /// so an answer started before a change can't be the last word.
+    @ObservationIgnored private var receiptsAgain = false
+    @ObservationIgnored private(set) var receiptFailures = 0
+    @ObservationIgnored private var lastReceiptAttempt: ContinuousClock.Instant?
+    @ObservationIgnored private let clock = ContinuousClock()
 
     init(id: ConversationID, service: any MailService, parent: InboxModel?,
-         receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(20)) {
+         receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(5), receiptBackoff: Duration = .seconds(15)) {
         self.id = id
         self.service = service
         self.parent = parent
         self.receiptSource = receipts
         self.receiptInterval = receiptInterval
+        self.receiptBackoff = receiptBackoff
     }
 
-    /// Asks the Mac which of the person's sent messages here were opened. Quiet when it can't:
-    /// what was known stays.
-    public func refreshReceipts() async {
-        guard let receiptSource, conversation?.messages.contains(where: \.isMe) == true else { return }
-        guard let list = try? await receiptSource.receipts(for: id) else { return }
-        let fresh = Dictionary(list.map { ($0.message, $0) }, uniquingKeysWith: { $1 })
-        if fresh != receipts { receipts = fresh }
+    /// Asks the Mac what's known about the person's sent messages here. Quiet when it can't: what
+    /// was known stays. Asked while a request is out, it reads them again right after that one.
+    /// True when the Mac answered.
+    @discardableResult
+    public func refreshReceipts() async -> Bool {
+        guard let receiptSource, conversation?.messages.contains(where: \.isMe) == true else { return false }
+        if receiptsInFlight {
+            receiptsAgain = true
+            return false
+        }
+        receiptsInFlight = true
+        lastReceiptAttempt = clock.now
+        var ok = false
+        repeat {
+            receiptsAgain = false
+            if let list = try? await receiptSource.receipts(for: id) {
+                let fresh = Dictionary(list.map { ($0.message, $0) }, uniquingKeysWith: { $1 })
+                if fresh != receipts { receipts = fresh }
+                receiptFailures = 0
+                ok = true
+            } else {
+                receiptFailures += 1
+                ok = false
+            }
+        } while receiptsAgain && !Task.isCancelled
+        receiptsInFlight = false
+        return ok
     }
 
-    /// Refreshes the receipts every 20 seconds until the task is cancelled (the conversation
-    /// closed). The screen runs it while it's shown.
+    /// Something the Mac can still learn about: a sent message with the picture, or a read receipt
+    /// asked for. Without one there's nothing to poll for (a reload still reads them again).
+    public var receiptsWorthPolling: Bool {
+        receipts.values.contains { $0.tracked || $0.asked }
+    }
+
+    /// The wait before the next look: every 5 seconds, 15 after three failures in a row.
+    var nextReceiptWait: Duration { receiptFailures >= 3 ? receiptBackoff : receiptInterval }
+
+    /// Keeps the receipts fresh while the conversation is on screen and the app is active (the
+    /// screen runs it then, and cancels it when it goes or the app leaves the foreground). It
+    /// starts with a look unless one was just made, skips a look while a request is out, and
+    /// only polls while there's something to learn.
     public func followReceipts() async {
         guard receiptSource != nil else { return }
+        if !receiptsInFlight, lastReceiptAttempt.map({ clock.now - $0 >= .seconds(2) }) ?? true, receiptsWorthPolling {
+            await refreshReceipts()
+        }
         while !Task.isCancelled {
-            try? await Task.sleep(for: receiptInterval)
+            try? await Task.sleep(for: nextReceiptWait)
             if Task.isCancelled { return }
+            guard !receiptsInFlight, receiptsWorthPolling else { continue }
             await refreshReceipts()
         }
     }
