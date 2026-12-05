@@ -92,9 +92,37 @@ public final class InboxModel {
             let stream = await service.changes()
             for await change in stream {
                 guard let self else { return }
-                await self.handle(change)
+                self.dispatch(change)
             }
         }
+    }
+
+    /// Changes being acted on, and those asked for again meanwhile.
+    @ObservationIgnored private var running: Set<MailChange> = []
+    @ObservationIgnored private var again: Set<MailChange> = []
+
+    /// Acts on a change at once, beside any other: a slow read of one thing (the folders, the
+    /// receipts) never holds up another (the list). The same change asked for while it's being
+    /// acted on is done once more after, not twice at the same time.
+    func dispatch(_ change: MailChange) {
+        if running.contains(change) {
+            again.insert(change)
+            return
+        }
+        running.insert(change)
+        Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.again.remove(change)
+                await self.handle(change)
+            } while self.again.contains(change)
+            self.running.remove(change)
+        }
+    }
+
+    /// Waits until no change is being acted on (tests).
+    func changesSettled() async {
+        while !running.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
     }
 
     /// At each minute the day, the zone and the 12/24-hour setting are read again, so "Today",
@@ -118,7 +146,9 @@ public final class InboxModel {
             if conversation?.id == id { await conversation?.load() }
         case .receipts(let id):
             if conversation?.id == id { await conversation?.refreshReceipts() }
-        case .sent: break
+        case .sent(let id):
+            // The hold is over and it went: its bubble says so now, before the thread reloads.
+            conversation?.outgoingSent(id)
         }
     }
 
@@ -602,6 +632,8 @@ public final class InboxModel {
         case .send(let id):
             do {
                 let draft = try await service.undoSend(id)
+                // Taken back: its bubble goes.
+                conversation?.removeOutgoing(hold: id)
                 presentCompose(ComposeModel(draft: draft, service: service, parent: self))
             } catch {
                 notices.post(Notice(Self.sentence(error), origin: .external))
@@ -726,11 +758,17 @@ public final class InboxModel {
 
     /// Send: the sheet closes and the notice holds the message for ten seconds with Undo.
     func send(_ model: ComposeModel) async {
+        // A reply in the conversation on screen shows in it at once, marked as going.
+        let pending = model.draft.replyTo.flatMap { id in
+            conversation?.id == id ? conversation?.addOutgoing(model.draft.body, from: model.draft.fromName) : nil
+        }
         do {
             let hold = try await service.send(model.draft)
             dismissCompose()
+            if let pending { conversation?.outgoingHeld(pending, hold: hold.id) }
             notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold))
         } catch {
+            if let pending { conversation?.removeOutgoing(pending) }
             model.failed(Self.sentence(error))
         }
     }
@@ -741,18 +779,22 @@ public final class InboxModel {
     public func quickReply(to id: ConversationID, text: String) async -> Bool {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return false }
+        // On screen at once, marked as going; the round trips that make and send the draft follow.
+        let pending = conversation?.id == id ? conversation?.addOutgoing(words, from: nil) : nil
         do {
             var draft = try await service.newDraft(.reply(id))
             guard !draft.to.isEmpty else {
+                if let pending { conversation?.removeOutgoing(pending) }
                 notices.post(Notice("There's no one to reply to here."))
                 return false
             }
             draft.body = Signature.starting(words, signature: signature(draft.accountID))
             let hold = try await service.send(draft)
+            if let pending { conversation?.outgoingHeld(pending, hold: hold.id) }
             notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold))
-            if conversation?.id == id { await conversation?.load() }
             return true
         } catch {
+            if let pending { conversation?.removeOutgoing(pending) }
             notices.post(Notice(Self.sentence(error)))
             return false
         }

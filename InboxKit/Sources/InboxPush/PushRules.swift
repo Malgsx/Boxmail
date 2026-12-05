@@ -39,7 +39,12 @@ public enum PushRules {
     /// The rule. Off, or its account off: never. A VIP: always. Then the account's choice:
     /// everything, people (Crypt's People category, wherever filed), inbox and people (people at
     /// once; anything else once settled, if it's still in an inbox), VIPs only.
-    public static func decide(_ m: ArrivalFacts, prefs: PushPreferences, now: Date, settle: TimeInterval = PushRules.settle) -> PushDecision {
+    ///
+    /// `inboxSettle`: how long a message already in an inbox waits instead (the notifier passes 0
+    /// for a lone new message to an idle device, so it alerts at once). One not in an inbox yet
+    /// always waits the full `settle`: its inbox copy may still come.
+    public static func decide(_ m: ArrivalFacts, prefs: PushPreferences, now: Date, settle: TimeInterval = PushRules.settle,
+                              inboxSettle: TimeInterval? = nil) -> PushDecision {
         guard prefs.enabled else { return .skip }
         let account = prefs.account(m.account)
         guard account.enabled else { return .skip }
@@ -50,7 +55,9 @@ public enum PushRules {
         case .vipOnly: return .skip
         case .inboxAndPeople:
             if m.fromPeople { return .alert }
-            guard now.timeIntervalSince(m.arrived) >= settle else { return .wait }
+            let age = now.timeIntervalSince(m.arrived)
+            if m.inbox, let quick = inboxSettle, age >= quick { return .alert }
+            guard age >= settle else { return .wait }
             return m.inbox ? .alert : .skip
         }
     }

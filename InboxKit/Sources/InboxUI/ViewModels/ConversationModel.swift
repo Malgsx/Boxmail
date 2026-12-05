@@ -48,6 +48,67 @@ public final class ConversationModel {
         self.receiptBackoff = receiptBackoff
     }
 
+    // MARK: Sending, as seen in the thread
+
+    /// A reply the person sent from here that the thread doesn't have yet: shown at once, marked
+    /// as going during the hold, then as sent, until the thread's reload brings the real one.
+    public struct Outgoing: Identifiable, Equatable, Sendable {
+        public enum State: Equatable, Sendable {
+            /// Being handed to the Mac, then held (Undo still possible).
+            case sending
+            /// Out of the hold and gone; the reload that brings it is on its way.
+            case sent
+        }
+
+        public let id: UUID
+        public let text: String
+        public let fromName: String
+        public let date: Date
+        public var hold: OutgoingID?
+        public var state: State
+        /// How many of the person's own messages the thread had when it was sent: one more means
+        /// the real one is here.
+        let mineBefore: Int
+
+        /// As a message, for the bubble.
+        public var message: Message {
+            Message(id: MessageID("outgoing:" + id.uuidString.lowercased()), fromName: fromName, fromAddress: "", isMe: true,
+                    toLine: "", date: date, preview: text, body: .text(text))
+        }
+    }
+
+    public private(set) var outgoing: [Outgoing] = []
+
+    private var mineCount: Int { conversation?.messages.filter(\.isMe).count ?? 0 }
+
+    @discardableResult
+    func addOutgoing(_ text: String, from name: String?, now: Date = Date()) -> UUID {
+        let o = Outgoing(id: UUID(), text: text.trimmingCharacters(in: .whitespacesAndNewlines), fromName: name ?? "Me",
+                         date: now, hold: nil, state: .sending, mineBefore: mineCount + outgoing.count)
+        outgoing.append(o)
+        return o.id
+    }
+
+    func outgoingHeld(_ id: UUID, hold: OutgoingID) {
+        if let i = outgoing.firstIndex(where: { $0.id == id }) { outgoing[i].hold = hold }
+    }
+
+    /// The Mac says the held message went.
+    func outgoingSent(_ hold: OutgoingID) {
+        if let i = outgoing.firstIndex(where: { $0.hold == hold }) { outgoing[i].state = .sent }
+    }
+
+    func removeOutgoing(_ id: UUID) { outgoing.removeAll { $0.id == id } }
+    func removeOutgoing(hold: OutgoingID) { outgoing.removeAll { $0.hold == hold } }
+
+    /// After a reload: the ones the thread now has are dropped (oldest first, one per new message
+    /// of the person's own).
+    private func settleOutgoing() {
+        guard !outgoing.isEmpty else { return }
+        let mine = mineCount
+        outgoing.removeAll { mine > $0.mineBefore }
+    }
+
     /// Asks the Mac what's known about the person's sent messages here. Quiet when it can't: what
     /// was known stays. Asked while a request is out, it reads them again right after that one.
     /// True when the Mac answered.
@@ -109,6 +170,7 @@ public final class ConversationModel {
             if unreadAtOpen == nil { unreadAtOpen = Set(c.messages.filter(\.unread).map(\.id)) }
             conversation = c
             state = .loaded
+            settleOutgoing()
             // Alongside, not before: marking it read doesn't wait on the receipts.
             if receiptSource != nil { Task { await refreshReceipts() } }
         } catch {

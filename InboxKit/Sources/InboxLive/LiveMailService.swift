@@ -24,12 +24,14 @@ public actor LiveMailService: MailService {
         public var pinnedLabels: [String]
         /// How many messages' text one opened conversation fetches ahead (one `Hydrate` each).
         public var hydrateAhead: Int
-        /// Changes that arrive together are passed on together after this long.
+        /// Changes that arrive together are passed on together after this long: just enough to
+        /// merge the notices of one change (the screens fold repeats themselves), not enough to be
+        /// seen.
         public var coalesce: Duration
         public var reconnect: ReconnectPolicy
         public var now: @Sendable () -> Date
 
-        public init(pinnedLabels: [String] = [], hydrateAhead: Int = 12, coalesce: Duration = .milliseconds(150),
+        public init(pinnedLabels: [String] = [], hydrateAhead: Int = 12, coalesce: Duration = .milliseconds(20),
                     reconnect: ReconnectPolicy = ReconnectPolicy(), now: @escaping @Sendable () -> Date = { Date() }) {
             self.pinnedLabels = pinnedLabels
             self.hydrateAhead = hydrateAhead
@@ -153,6 +155,8 @@ public actor LiveMailService: MailService {
     public func catchUp() async -> Int {
         guard !lost else { return 0 }
         ensurePump()
+        // What's on screen is read again at once; the count of what arrived meanwhile follows.
+        refreshAll()
         var arrived = 0
         do {
             if let after = newMailAfter {
@@ -165,7 +169,6 @@ public actor LiveMailService: MailService {
         } catch {
             if Admission.lost(error) { await loseAdmission() }
         }
-        refreshAll()
         return arrived
     }
 
@@ -221,7 +224,8 @@ public actor LiveMailService: MailService {
 
     /// Everything on screen is to be read again (a reconnect, a missed broadcast, the foreground).
     private func refreshAll() {
-        dir = nil
+        // The directory is read again (`.directory`), but the one known still serves the list's
+        // query meanwhile: the list doesn't wait on the directory's round trip first.
         htmlRefused.removeAll()
         var changes: [MailChange] = [.directory, .list, .connection]
         if let open { changes.append(.conversation(open)) }
@@ -585,6 +589,32 @@ public actor LiveMailService: MailService {
         return out
     }
 
+    /// Whether some message here may have HTML not yet asked for.
+    private func missingHTML(_ messages: [ReaderMessage]) -> Bool {
+        messages.contains { m in
+            if case .notFetched = m.text { return false }
+            if htmlCache[m.id] != nil || htmlRefused.contains(m.id) { return false }
+            if m.header.mime?.lowercased() == "text/plain" { return false }
+            return m.header.parts.isEmpty || m.header.parts.contains { $0.mime.lowercased() == "text/html" }
+                || m.header.mime?.lowercased().hasPrefix("multipart/") == true
+        }
+    }
+
+    /// The HTML already here, without asking.
+    private func cachedHTML(_ messages: [ReaderMessage]) -> [WireMessageID: HtmlBody] {
+        var out: [WireMessageID: HtmlBody] = [:]
+        for m in messages { if case let body?? = htmlCache[m.id] { out[m.id] = body } }
+        return out
+    }
+
+    /// Asks for the HTML a reload went without, then has the screens read the conversation again
+    /// (from the cache this time) if it's still open.
+    private func fetchHTMLThenTell(_ id: UIConversationID, key: WireKey, messages: [ReaderMessage], cursors: [WireMessageID: String]) async {
+        let before = cachedHTML(messages).count
+        let got = await htmlBodies(key, messages: messages, cursors: cursors)
+        if open == id, got.count > before { enqueue(.conversation(id)) }
+    }
+
     private func keepHTML(_ body: HtmlBody?, for id: WireMessageID) {
         let size = (body?.html.utf8.count ?? 0) + (body?.inlineImages.reduce(0) { $0 + $1.bytes.count } ?? 0)
         if htmlBytes + size > Self.htmlBudget {
@@ -598,6 +628,9 @@ public actor LiveMailService: MailService {
     public func conversation(_ id: InboxUI.ConversationID) async throws -> Conversation {
         try await guarded {
             guard let key = LiveID.key(id) else { throw MailError(Words.targetGone) }
+            // Read again while it's open (a new message came): the messages show at once, and
+            // HTML the reader doesn't have yet follows with another `.conversation`.
+            let reload = open == id
             if open != id {
                 for (other, task) in hydrating where other != id { task.cancel(); hydrating[other] = nil }
                 open = id
@@ -617,7 +650,13 @@ public actor LiveMailService: MailService {
             }
             revision = max(revision, page.revision)
             fetchAhead(id, key: key, messages: messages)
-            let bodies = await htmlBodies(key, messages: messages, cursors: cursors)
+            let bodies: [WireMessageID: HtmlBody]
+            if reload, missingHTML(messages) {
+                bodies = cachedHTML(messages)
+                Task { [weak self] in await self?.fetchHTMLThenTell(id, key: key, messages: messages, cursors: cursors) }
+            } else {
+                bodies = await htmlBodies(key, messages: messages, cursors: cursors)
+            }
             return LiveMap.conversation(page, messages: messages, account: account(key.account),
                                         failures: bodyFailures, offline: offline, bodies: bodies)
         }

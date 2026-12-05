@@ -111,3 +111,29 @@ import Testing
         #expect(PushPayload.Action.markDone.inBackground)
     }
 }
+
+@Suite struct InboxSettleTests {
+    let arrived = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func facts(inbox: Bool, category: String = "Newsletters") -> ArrivalFacts {
+        ArrivalFacts(account: "a", category: category, inbox: inbox, address: "x@example.com", arrived: arrived)
+    }
+
+    @Test func inTheInboxAQuickSettleAlertsAtOnce() {
+        let prefs = PushPreferences()
+        #expect(PushRules.decide(facts(inbox: true), prefs: prefs, now: arrived) == .wait, "the default still settles")
+        #expect(PushRules.decide(facts(inbox: true), prefs: prefs, now: arrived, inboxSettle: 0) == .alert)
+        #expect(PushRules.decide(facts(inbox: true), prefs: prefs, now: arrived.addingTimeInterval(2), inboxSettle: 5) == .wait)
+    }
+
+    @Test func notInAnInboxAlwaysWaitsTheFullSettle() {
+        let prefs = PushPreferences()
+        #expect(PushRules.decide(facts(inbox: false), prefs: prefs, now: arrived, inboxSettle: 0) == .wait)
+        #expect(PushRules.decide(facts(inbox: false), prefs: prefs, now: arrived.addingTimeInterval(21), inboxSettle: 0) == .skip)
+    }
+
+    @Test func theBadgeIsCountedAsBefore() {
+        #expect(PushRules.counts(facts(inbox: true), prefs: PushPreferences()))
+        #expect(!PushRules.counts(facts(inbox: false), prefs: PushPreferences()))
+    }
+}

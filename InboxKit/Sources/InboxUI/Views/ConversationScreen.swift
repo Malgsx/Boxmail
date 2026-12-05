@@ -154,6 +154,22 @@ struct ConversationScreen: View {
                         // A message that arrives while the thread is open rises into place.
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                     }
+                    // Replies sent from here that the thread doesn't have yet: at once, marked as going.
+                    ForEach(model.outgoing) { o in
+                        VStack(alignment: .trailing, spacing: 0) {
+                            ThreadBubble(message: o.message, clock: inbox.clock, showsName: false, showFull: {})
+                                .opacity(o.state == .sending ? 0.75 : 1)
+                            Text(o.state == .sending ? Words.sending : Words.sent)
+                                .inboxFont(.meta)
+                                .foregroundStyle(palette.faint)
+                                .padding(.horizontal, 12)
+                                .accessibilityIdentifier("outgoing-state")
+                        }
+                        .id(o.id)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("outgoing-bubble")
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     Color.clear.frame(height: 16).id("thread-end")
                 }
                 .padding(.horizontal, 16)
@@ -162,6 +178,10 @@ struct ConversationScreen: View {
                 .frame(maxWidth: .infinity)
             }
             .animation(Motion.rows(reduceMotion), value: c.messages.map(\.id))
+            .animation(Motion.rows(reduceMotion), value: model.outgoing)
+            .onChange(of: model.outgoing.count) { _, _ in
+                withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("thread-end", anchor: .bottom) }
+            }
             .onAppear { proxy.scrollTo("thread-end", anchor: .bottom) }
             .onChange(of: c.messages.count) { _, _ in
                 // The thread follows the new message down, at the pace it comes in.

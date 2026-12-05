@@ -14,7 +14,7 @@ struct ThreadReplyBar: View {
     @State private var sending = false
     @FocusState private var focused: Bool
 
-    private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
+    private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,10 +31,17 @@ struct ThreadReplyBar: View {
                         .padding(.vertical, 10)
                         .accessibilityIdentifier("thread-reply-text")
                     Button {
+                        // The words leave the field at once (their bubble is already in the
+                        // thread); if they couldn't go, they come back.
                         let typed = text
+                        text = ""
                         sending = true
                         Task {
-                            if await send(typed) { text = ""; focused = false }
+                            if await send(typed) {
+                                focused = false
+                            } else if text.isEmpty {
+                                text = typed
+                            }
                             sending = false
                         }
                     } label: {
