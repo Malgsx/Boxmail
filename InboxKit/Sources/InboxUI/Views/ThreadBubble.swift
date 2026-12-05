@@ -62,7 +62,7 @@ struct ThreadBubble: View {
             }
             if previews, case .text(let whole) = message.body {
                 ForEach(LinkPreviews.links(in: whole), id: \.self) { url in
-                    LinkCard(url: url, open: { openLink(url) }, handOff: onHandOffLink.map { send in
+                    LinkCard(url: url, open: { openLink(url) }, allowsAutoFetch: mine, handOff: onHandOffLink.map { send in
                         let action: @MainActor (String?) async -> Void = { title in
                             await send(LinkHandoffRequest(url: url, title: title, from: message.fromAddress, subject: subject))
                         }

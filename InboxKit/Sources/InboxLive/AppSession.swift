@@ -262,6 +262,7 @@ public final class AppSession {
 
     public func signOut() async -> String? {
         guard phase == .mail || phase == .connect, let manager = makeManager() else { return nil }
+        try? await push?.unregister()
         if let live = service as? LiveMailService { await live.close() }
         savedAskHistory.clear()
         drawerOrder.reset()

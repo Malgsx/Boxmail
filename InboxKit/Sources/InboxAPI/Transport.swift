@@ -43,7 +43,7 @@ public protocol HTTPTransport: Sendable {
 public struct URLSessionTransport: HTTPTransport {
     public let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = URLSession(configuration: .ephemeral)) {
         self.session = session
     }
 

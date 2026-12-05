@@ -34,11 +34,6 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSCameraUsageDescription: The camera reads the pairing code shown on your Mac.
         ITSAppUsesNonExemptEncryption: false
-        # Lets a DEBUG build reach a test service on http://127.0.0.1 from the simulator
-        # (-BoxMailPairingLink). A release build can't use it: InboxAuth accepts plain http only
-        # for 127.0.0.1 and only in DEBUG; everything else is https.
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.boxmail  # placeholder: set your own bundle id
@@ -53,6 +48,9 @@ targets:
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: BoxMail-Debug.entitlements
+          # Lets a DEBUG build reach a test service on http://127.0.0.1 from the simulator
+          # (-BoxMailPairingLink). Release uses Info.plist with full ATS protection.
+          INFOPLIST_FILE: Info-Debug.plist
         Release:
           CODE_SIGN_ENTITLEMENTS: BoxMail-Release.entitlements
     scheme:
