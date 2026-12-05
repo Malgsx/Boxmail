@@ -12,6 +12,7 @@ struct FormattedBody: View {
     let message: Message
     let prepared: ReaderHTML.Prepared
     let model: ConversationModel
+    var bleed: CGFloat = 20
     @Environment(\.palette) private var palette
     @State private var measured: Double?
 
@@ -24,12 +25,12 @@ struct FormattedBody: View {
             .background {
                 if band {
                     // The light page's own tone (Paper, light), to the column's edges.
-                    Color(red: 0.985, green: 0.985, blue: 0.978).padding(.horizontal, -20)
+                    Color(red: 0.985, green: 0.985, blue: 0.978).padding(.horizontal, -bleed)
                 }
             }
             .overlay {
                 if band {
-                    Color.black.opacity(0.06).padding(.horizontal, -20).allowsHitTesting(false).accessibilityHidden(true)
+                    Color.black.opacity(0.06).padding(.horizontal, -bleed).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
     }
@@ -227,7 +228,8 @@ struct MailWebView: UIViewRepresentable {
         }
 
         private func report(_ view: WKWebView) {
-            let h = Double(view.scrollView.contentSize.height.rounded(.up))
+            let raw = Double(view.scrollView.contentSize.height.rounded(.up))
+            let h = settled ? max(raw, 24) : raw
             guard h > 1, abs(h - reported) > 0.5 else { return }
             reported = h
             parent.onHeight(h)
@@ -247,11 +249,10 @@ struct MailWebView: UIViewRepresentable {
             if Double(view.scrollView.contentSize.height) > reported + 0.5 { report(view) }
         }
 
-        /// The column's width changed after layout: measure again from the top.
+        /// The column's width changed after layout: measure again while keeping the previous height.
         func widthChanged(_ view: WKWebView) {
             guard laidOutWidth > 0, abs(view.bounds.width - laidOutWidth) > 1, let document = loaded else { return }
             loaded = nil
-            parent.onHeight(nil)
             load(document, images: parent.remoteImages, in: view)
         }
 
@@ -260,6 +261,22 @@ struct MailWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation == self.navigation else { return }
             settle(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            guard navigation == self.navigation else { return }
+            finish(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            guard navigation == self.navigation else { return }
+            finish(webView)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard let document = loaded else { return }
+            loaded = nil
+            load(document, images: parent.remoteImages, in: webView)
         }
 
         /// Only the document itself loads (about:blank, from the string). A tapped link is

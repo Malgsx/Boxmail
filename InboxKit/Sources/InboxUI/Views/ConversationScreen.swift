@@ -119,7 +119,7 @@ struct ConversationScreen: View {
                         .accessibilityAddTraits(.isHeader)
                     meta(c)
                     ForEach(Array(c.messages.enumerated()), id: \.element.id) { index, message in
-                        Group {
+                        VStack(alignment: .leading, spacing: 0) {
                             if ThreadStyle.isBubble(message) && !inFull.contains(message.id) {
                                 ThreadBubble(message: message, clock: inbox.clock,
                                              showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
@@ -213,7 +213,7 @@ struct ConversationScreen: View {
                                 .padding(.top, 20)
                                 .accessibilityLabel("New messages")
                         }
-                        Group {
+                        VStack(alignment: .leading, spacing: 0) {
                             if isOpen {
                                 OpenMessageView(message: message, model: model, clock: inbox.clock,
                                                 canFold: model.unfolded.contains(message.id),
@@ -525,10 +525,9 @@ struct AttachmentRow: View {
         .accessibilityLabel("\(file.name), \(Self.size(file.byteCount))")
     }
 
-    /// "240 KB" (binary steps, as the mockup counts 240 × 1024 bytes).
     static func size(_ bytes: Int) -> String {
         let f = ByteCountFormatter()
-        f.countStyle = .memory
+        f.countStyle = .file
         f.allowedUnits = [.useKB, .useMB, .useGB]
         f.isAdaptive = true
         return f.string(fromByteCount: Int64(bytes))

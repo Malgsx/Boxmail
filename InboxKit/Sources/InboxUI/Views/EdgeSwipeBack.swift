@@ -7,7 +7,7 @@ struct EdgeSwipeBack: ViewModifier {
     let back: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var direction
-    @GestureState private var pull: CGFloat = 0
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.22))) private var pull: CGFloat = 0
 
     /// How far from the edge a pull may begin.
     static let edge: CGFloat = 28
@@ -27,9 +27,15 @@ struct EdgeSwipeBack: ViewModifier {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12, coordinateSpace: .local)
                         .updating($pull) { value, state, _ in
-                            guard Self.begins(atEdge: value.startLocation.x, width: geo.size.width, rtl: rtl) else { return }
+                            guard Self.begins(atEdge: value.startLocation.x, width: geo.size.width, rtl: rtl) else {
+                                state = 0
+                                return
+                            }
                             let x = rtl ? -value.translation.width : value.translation.width
-                            guard x > 0, abs(value.translation.height) < max(60, x) else { return }
+                            guard x > 0, abs(value.translation.height) < max(60, x) else {
+                                state = 0
+                                return
+                            }
                             state = rtl ? -x : x
                         }
                         .onEnded { value in

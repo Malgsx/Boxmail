@@ -61,6 +61,8 @@ public struct Palette: Sendable {
     public var scrim: Color
     /// The one accent: unread dot, caret and selection, focus. Nothing else.
     public var accent: Color
+    /// Foreground text on top of `accent` (white in light mode, dark ink in dark mode for >= 4.5:1 contrast).
+    public var onAccent: Color
     /// Problems the person must act on (sign in again, certificate, storage). Always beside words.
     public var danger: Color
     /// The camera well on Connect (#141416 in both modes).
@@ -79,13 +81,14 @@ public struct Palette: Sendable {
                 page: Color(rgb: page.sRGB.clamped),
                 ink: ink,
                 muted: increaseContrast ? Color(hex: 0x45464A) : Color(hex: 0x5D5E63),
-                faint: increaseContrast ? Color(hex: 0x626368) : Color(hex: 0x8A8B90),
+                faint: increaseContrast ? Color(hex: 0x55565B) : Color(hex: 0x6E6F74),
                 hairline: ink.opacity(increaseContrast ? 0.2 : 0.085),
                 fill: ink.opacity(increaseContrast ? 0.09 : 0.05),
                 selected: ink.opacity(increaseContrast ? 0.12 : 0.075),
                 raised: Color(hex: 0xFFFFFF),
                 scrim: ink.opacity(0.14),
                 accent: Color(rgb: accent),
+                onAccent: Color.white,
                 danger: increaseContrast ? Color(hex: 0x9E1F17) : Color(hex: 0xB8322A),
                 cameraWell: Color(hex: 0x141416),
                 shadow: Color.black.opacity(0.4)
@@ -104,6 +107,7 @@ public struct Palette: Sendable {
                 raised: Color(rgb: OKLCH(0.245, 0.004, 285).sRGB.clamped),
                 scrim: Color.black.opacity(0.42),
                 accent: Color(rgb: accent),
+                onAccent: Color(hex: 0x121216),
                 danger: increaseContrast ? Color(hex: 0xFFA59D) : Color(hex: 0xF28B82),
                 cameraWell: Color(hex: 0x141416),
                 shadow: Color.black.opacity(0.4)

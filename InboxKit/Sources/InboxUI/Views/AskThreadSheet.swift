@@ -28,7 +28,7 @@ struct AskThreadSheet: View {
                 .padding(.bottom, 8)
                 .background(palette.page.ignoresSafeArea(edges: .bottom))
                 .onChange(of: model.returned) { _, back in
-                    if back != nil, let words = model.takeReturned(), text.isEmpty { text = words }
+                    if model.showingThread, back != nil, let words = model.takeReturned(), text.isEmpty { text = words }
                 }
         }
         .background(palette.page)
@@ -45,23 +45,33 @@ struct AskThreadSheet: View {
     /// Clear, the title, Done: as the composer's band.
     private var band: some View {
         HStack(spacing: 0) {
-            Button(Words.askClear) { confirmingClear = true }
-                .inboxFont(.row)
-                .foregroundStyle(hasFinished ? palette.ink : palette.faint)
-                .frame(minWidth: 64, minHeight: 44, alignment: .leading)
-                .buttonStyle(.plain)
-                .disabled(!hasFinished)
-                .accessibilityIdentifier("ask-thread-clear")
+            Button {
+                confirmingClear = true
+            } label: {
+                Text(Words.askClear)
+                    .inboxFont(.row)
+                    .foregroundStyle(hasFinished ? palette.ink : palette.faint)
+                    .frame(minWidth: 64, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasFinished)
+            .accessibilityIdentifier("ask-thread-clear")
             Text(Words.askThreadTitle)
                 .inboxFont(.bandTitle, weight: 600)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
-            Button(Words.done) { model.closeThread() }
-                .inboxFont(.row, weight: 600)
-                .foregroundStyle(palette.ink)
-                .frame(minWidth: 64, minHeight: 44, alignment: .trailing)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("ask-thread-done")
+            Button {
+                model.closeThread()
+            } label: {
+                Text(Words.done)
+                    .inboxFont(.row, weight: 600)
+                    .foregroundStyle(palette.ink)
+                    .frame(minWidth: 64, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("ask-thread-done")
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
@@ -127,7 +137,7 @@ struct AskExchangeView: View {
             VStack(alignment: .trailing, spacing: 3) {
                 Text(exchange.request)
                     .inboxFont(.body)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.onAccent)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .bubbleSurface(mine: true, palette: palette)

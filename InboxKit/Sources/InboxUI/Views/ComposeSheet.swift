@@ -193,9 +193,12 @@ struct ComposeSheet: View {
     }
 
     private func addFile(_ url: URL) async {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+        let data: Data? = await Task.detached(priority: .userInitiated) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return try? Data(contentsOf: url, options: .mappedIfSafe)
+        }.value
+        guard let data else {
             model.attachFailed("That file couldn't be read.")
             return
         }
@@ -217,12 +220,15 @@ struct ComposeSheet: View {
 
     private var band: some View {
         HStack(spacing: 0) {
-            Button("Cancel") {
+            Button {
                 if model.draft.isEmpty { Task { await model.putAway() } } else { askingCancel.wrappedValue = true }
+            } label: {
+                Text("Cancel")
+                    .inboxFont(.row)
+                    .foregroundStyle(palette.ink)
+                    .frame(minWidth: 64, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .inboxFont(.row)
-            .foregroundStyle(palette.ink)
-            .frame(minWidth: 64, minHeight: 44, alignment: .leading)
             .buttonStyle(.plain)
             Text(title)
                 .inboxFont(.bandTitle, weight: 600)
