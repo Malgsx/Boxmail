@@ -7,9 +7,9 @@ final class ReplyLayoutTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-BoxMailDemo"]
+        app.launchArguments = ["-BoxMailDemo"] + extraArguments
         app.launch()
         XCTAssertTrue(app.staticTexts["All inboxes"].waitForExistence(timeout: 10), "did not land in All inboxes")
         return app
@@ -32,11 +32,6 @@ final class ReplyLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func hasFocus(_ e: XCUIElement) -> Bool {
-        (e.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
-    }
-
-    @MainActor
     private func waitFocus(_ e: XCUIElement, _ seconds: TimeInterval) -> Bool {
         let p = NSPredicate(format: "hasKeyboardFocus == true")
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: seconds) == .completed
@@ -44,7 +39,7 @@ final class ReplyLayoutTests: XCTestCase {
 
     @MainActor
     func testNewestMessageIsFirstAndTheViewStartsAtTheTop() {
-        let app = launch()
+        let app = launch(extraArguments: ["-BoxMail.threadStyle", "NO"])
         openPip(app)
         let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Perfect. The party starts at 4")).firstMatch
         XCTAssertTrue(newest.waitForExistence(timeout: 5), "the newest message isn't open")

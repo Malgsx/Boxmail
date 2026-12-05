@@ -76,10 +76,6 @@ public enum InboxLimits {
     public static let protocolVersion = 1
     /// The largest frame or `/api/command` body either side takes (`FRAME_LIMIT`, 32 MiB).
     public static let frameLimit = 32 * 1024 * 1024
-    /// The largest attachment the engine fetches (`ATTACHMENT_LIMIT`, 64 MiB decoded).
-    public static let attachmentLimit: UInt64 = 64 * 1024 * 1024
-    /// Files on one draft.
-    public static let filesPerDraft = 100
     /// Room kept in a frame for the command's JSON around an `AttachBytes` payload.
     public static let attachEnvelopeAllowance = 64 * 1024
     /// The most bytes one `AttachBytes` can carry from a phone: base64 makes 3 bytes 4, and the

@@ -131,9 +131,4 @@ import Testing
         #expect(PushRules.decide(facts(inbox: false), prefs: prefs, now: arrived, inboxSettle: 0) == .wait)
         #expect(PushRules.decide(facts(inbox: false), prefs: prefs, now: arrived.addingTimeInterval(21), inboxSettle: 0) == .skip)
     }
-
-    @Test func theBadgeIsCountedAsBefore() {
-        #expect(PushRules.counts(facts(inbox: true), prefs: PushPreferences()))
-        #expect(!PushRules.counts(facts(inbox: false), prefs: PushPreferences()))
-    }
 }

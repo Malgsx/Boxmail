@@ -10,8 +10,6 @@ public enum AccountKind: String, Sendable, Hashable, CaseIterable {
     public var displayName: String { self == .google ? "Google" : "IMAP" }
     /// What a sentence calls the account's server: "Gmail", or "the server" (words.rs `server_of`).
     public var serverName: String { self == .google ? "Gmail" : "the server" }
-    /// Gmail has labels; everything else has folders.
-    public var usesFolders: Bool { self != .google }
 }
 
 /// An account that isn't syncing (upstream `Account.trouble`).

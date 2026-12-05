@@ -76,13 +76,6 @@ public actor SessionManager {
         }
     }
 
-    public init(keychainService: String) throws {
-        try self.init(
-            keyStore: KeychainDeviceKeyStore(service: keychainService),
-            sessionStore: KeychainSessionStore(service: keychainService)
-        )
-    }
-
     /// Yields the current state and subsequent changes; never includes a token or pairing URL.
     public func states() -> AsyncStream<SignInState> {
         let id = UUID()

@@ -263,13 +263,6 @@ public final class ConversationModel {
 
     public var firstNewIndex: Int? { ConversationRules.firstNewIndex(asOpened) }
 
-    public var scrollAnchor: MessageID? { ConversationRules.scrollAnchor(asOpened) }
-
-    /// The messages as the reader shows them (newest on top, or oldest first).
-    public func displayed(newestFirst: Bool) -> [Message] {
-        ConversationRules.displayed(conversation?.messages ?? [], newestFirst: newestFirst)
-    }
-
     /// Where "New" goes in that order.
     public func firstNewIndex(newestFirst: Bool) -> Int? { ConversationRules.firstNewIndex(asOpened, newestFirst: newestFirst) }
 

@@ -138,18 +138,6 @@ public final class InboxClient: Sendable {
         try await expect(.hydrate(key, message: message), "Hydrated") { if case .hydrated = $0 { () } else { nil } }
     }
 
-    /// One message's HTML. nil when it has none. (command.rs says this answers `Body(None)` for
-    /// mail without one, while `Answer::RichBody(Option<HtmlBody>)` exists: both are accepted.)
-    public func richBody(_ key: ConversationKey, message: MessageID) async throws -> HtmlBody? {
-        try await expect(.richBody(key, message: message), "RichBody") {
-            switch $0 {
-            case .richBody(let b): .some(b)
-            case .body(nil): .some(nil)
-            default: nil
-            }
-        }
-    }
-
     /// Opens a conversation with its bodies, doing the documented two round trips for a phone:
     /// `ReaderWithBodies`; then, for each message it would show whose text is not here
     /// (`NotFetched`), one `Hydrate` (there is no bulk hydrate, so at most `hydrateLimit`);
@@ -275,10 +263,6 @@ public final class InboxClient: Sendable {
     /// Sends a draft: it is held about ten seconds (`undoSend` works), then goes.
     public func sendDraft(_ id: DraftID, revision: Int64) async throws -> Outgoing {
         try await submission(.sendDraft(id, revision: revision))
-    }
-
-    public func sendLater(_ id: DraftID, revision: Int64, at date: Date) async throws -> Outgoing {
-        try await submission(.sendLater(id, revision: revision, atMs: date.unixMilliseconds))
     }
 
     /// Takes a held send back into a draft. The service answers `.draft` with the restored draft.
