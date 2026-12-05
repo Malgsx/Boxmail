@@ -56,6 +56,88 @@ import Testing
         #expect(ThreadStyle.parts("Totals below\n|A|B|").signature == nil)
     }
 
+    // MARK: Signature corpus
+    //
+    // Every signature shape the bubble leaves out, and look-alikes it must keep, as one line
+    // each: (message, what the bubble shows). Add a new shape here when one turns up.
+    static let jordan = "Jordan Example\nCo-Founder @ XYZ\nArtist\nSide Project open.news.example/pub/jordan\n\nContact : jordan@mail.example"
+    static let emRule = String(repeating: "\u{2014}", count: 12)
+    static let corpus: [(String, String)] = [
+        // "--" (RFC 3676), with and without the trailing space, and a lone em dash.
+        ("Hello sir\n\n--\nJordan Example\n555-0100", "Hello sir"),
+        ("Hello sir\n\n-- \nJordan Example", "Hello sir"),
+        ("Hello sir\n\n\u{2014}\nJordan Example", "Hello sir"),
+        // A rule line, in each rule character (the user's shape first).
+        ("Hello\n\n\(emRule)\n\(jordan)", "Hello"),
+        ("Hello\n\n" + String(repeating: "\u{2500}", count: 20) + "\n\(jordan)", "Hello"),
+        ("Hello\n\n" + String(repeating: "\u{2501}", count: 20) + "\n\(jordan)", "Hello"),
+        ("Hello\n\n" + String(repeating: "\u{2015}", count: 20) + "\n\(jordan)", "Hello"),
+        ("Hello\n\n" + String(repeating: "\u{2013}", count: 20) + "\n\(jordan)", "Hello"),
+        ("Hello\n\n____________________\n\(jordan)", "Hello"),
+        ("Hello\n\n--------------------\n\(jordan)", "Hello"),
+        ("Hello\n\n====================\n\(jordan)", "Hello"),
+        ("Hello\n\n***\n\(jordan)", "Hello"),
+        ("Hello\n\n~~~~~~~~\n\(jordan)", "Hello"),
+        // Spaced out, trailing spaces, CRLF, straight under the words, name and title only.
+        ("Hello\n\n- - - - - -\n\(jordan)", "Hello"),
+        ("Hello\n\n\(emRule)   \n\(jordan)", "Hello"),
+        ("Hello\r\n\r\n\(emRule)\r\n" + jordan.replacingOccurrences(of: "\n", with: "\r\n"), "Hello"),
+        ("Thanks!\n\(emRule)\nJordan Example\nCo-Founder", "Thanks!"),
+        // In a reply chain: the quote under the signature is cut too.
+        ("Hello\n\n\(emRule)\n\(jordan)\n\nOn Tue, 3 Dec 2026 at 18:24, Ana <ana@x.example> wrote:\n> Lunch?\n> https://quoted.example/x", "Hello"),
+        // A table signature turned to text, and a closing contact block.
+        ("Hiiiiii\n\n[photo]|**Jordan Example **\n|Business Analyst\n\n[1]: tel:555-010-0199", "Hiiiiii"),
+        ("See you then.\n\nBest,\nJordan Example\nCo-Founder\n555-010-0199", "See you then."),
+        // Look-alikes that stay whole.
+        ("Notes\n=====\nShip on Friday", "Notes\n=====\nShip on Friday"),
+        ("Plan\n\n---\nWe will ship the new build on Friday after the review is done.", "Plan\n\n---\nWe will ship the new build on Friday after the review is done."),
+        ("Part one.\n\n***\nPart two starts here.", "Part one.\n\n***\nPart two starts here."),
+        // The rule doesn't take these; the older checks do, as they did before the rule (pipe
+        // rows at the end read as table leftovers, an Outlook header as a contact block).
+        ("Totals\n\n-------\n| A | 1 |\n| B | 2 |", "Totals\n\n-------"),
+        ("Below.\n\n________________________________\nFrom: Ana <ana@x.example>\nSent: Tuesday\nSubject: Lunch", "Below."),
+        ("A -- B\nstill here", "A -- B\nstill here"),
+        ("FYI\n\n---------- Forwarded message ---------\nFrom: x", "FYI"),
+        ("FYI\n\n-----Original Message-----\nFrom: x", "FYI"),
+    ]
+
+    @Test(arguments: corpus) func signatureCorpus(_ message: String, _ shown: String) {
+        #expect(ThreadStyle.own(message) == shown)
+    }
+
+    /// The user's thread: "Hello", a rule of em dashes, a signature with a link and an address.
+    @Test func ruleLineSignatureIsLeftOut() {
+        let mail = "Hello\n\n\(Self.emRule)\n\(Self.jordan)"
+        let p = ThreadStyle.parts(mail)
+        #expect(p.body == "Hello")
+        #expect(p.signature == Self.jordan)
+        #expect(ThreadStyle.cuts(mail))          // the "···" under the bubble
+        #expect(LinkPreviews.links(in: mail).isEmpty)
+        // A link in what was written still gets its card, and shows live and short.
+        let linked = "Hello, the doc: https://docs.example/d/42\n\n\(Self.emRule)\n\(Self.jordan)"
+        #expect(LinkPreviews.links(in: linked).map(\.absoluteString) == ["https://docs.example/d/42"])
+        let shown = ThreadStyle.display(ThreadStyle.own(linked))
+        #expect(String(shown.characters) == "Hello, the doc: docs.example/d/42")
+        #expect(shown.runs.compactMap(\.link).map(\.absoluteString) == ["https://docs.example/d/42"])
+        // In a reply chain, the signature's and the quote's links give no card.
+        let reply = mail + "\n\nOn Tue, 3 Dec 2026 at 18:24, Ana <ana@x.example> wrote:\n> https://quoted.example/x"
+        #expect(LinkPreviews.links(in: reply).isEmpty)
+        #expect(ThreadStyle.cuts(reply))
+        // Only the rule and the signature: the signature is the bubble, without the rule.
+        let only = "\(Self.emRule)\n\(Self.jordan)"
+        #expect(ThreadStyle.parts(only).body.isEmpty)
+        #expect(ThreadStyle.own(only) == Self.jordan)
+        #expect(LinkPreviews.links(in: only).isEmpty)
+    }
+
+    @Test func ruleLines() {
+        #expect(ThreadStyle.isRule("———"))
+        #expect(ThreadStyle.isRule(" = = = "))
+        #expect(!ThreadStyle.isRule("--"))
+        #expect(!ThreadStyle.isRule("-=-=-="))
+        #expect(!ThreadStyle.isRule("---- Forwarded ----"))
+    }
+
     @Test func bubbleTextHasLiveShortLinks() {
         let shown = ThreadStyle.display("See https://www.shop.example/cart/ or mail ana@x.example")
         #expect(String(shown.characters) == "See shop.example/cart or mail ana@x.example")

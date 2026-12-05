@@ -20,6 +20,23 @@ public enum ThreadStyle {
         return p.body != whole
     }
 
+    // MARK: Signatures
+    //
+    // What `parts` takes for a signature (left out of a bubble, never a link card, the whole
+    // message one "···" tap away), in the order it looks:
+    //  1. "--" (or "-- ", or a lone "—") on a line of its own, and everything under it (RFC 3676).
+    //  2. A rule line: 3+ of one rule character (- – — ― ─ ━ _ = * ~), spaces allowed, with
+    //     short signature-like lines under it to the end (or to the quote): at most 12 lines,
+    //     none long or prose, no other rule, no table, no "From:" header block. Not a heading
+    //     underline ("Title\n=====", "Title\n-----").
+    //  3. Table and link leftovers of a formatted signature ("|Title", "[photo]", "[x][1]",
+    //     "[1]: tel:…"), two or more lines at the end.
+    //  4. A closing contact block: the last paragraph, 3–8 short lines with a phone number or a
+    //     mail address in it ("Best,\nName\nTitle\n555-0100").
+    // The quoted reply ("On … wrote:", "> " lines, "-----Original Message-----", "----------
+    // Forwarded message") is cut before any of these. Every known shape is pinned, one line
+    // each, in ThreadStyleTests.signatureCorpus: add new shapes there.
+
     /// A message's text apart: what the person wrote, and their signature when it has one. The
     /// reply it quotes (the "On … wrote:" line and what follows, "> " lines, a forwarded or
     /// original-message block) is in neither.
@@ -36,6 +53,10 @@ public enum ThreadStyle {
             if signed == nil, line == "--" || line == "\u{2014}" { signed = []; continue }
             if signed != nil { signed?.append(raw) } else { kept.append(raw) }
         }
+        if signed == nil, let r = ruleDivider(kept) {
+            signed = Array(kept[(r + 1)...])
+            kept = Array(kept[..<r])
+        }
         var body = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         var signature = signed.map { $0.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) }
         if signature?.isEmpty == true { signature = nil }
@@ -44,6 +65,51 @@ public enum ThreadStyle {
             body = String(body[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return (body, signature)
+    }
+
+    /// The characters a rule line ("————————", "________", "=======") is drawn with.
+    private static let ruleCharacters: Set<Character> = [
+        "-", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2500}", "\u{2501}", "_", "=", "*", "~",
+    ]
+
+    /// Whether a line is a rule: three or more of one rule character, spaces allowed.
+    static func isRule(_ line: String) -> Bool {
+        let marks = line.filter { !$0.isWhitespace }
+        guard marks.count >= 3, let first = marks.first, ruleCharacters.contains(first) else { return false }
+        return marks.allSatisfy { $0 == first }
+    }
+
+    /// The rule line a signature hangs under: the last rule in what was kept, when everything
+    /// under it reads as a signature (see the shapes listed above `parts`).
+    private static func ruleDivider(_ lines: [String]) -> Int? {
+        guard let r = lines.lastIndex(where: { isRule($0) }) else { return nil }
+        let rule = lines[r].filter { !$0.isWhitespace }
+        // "Title\n=====" or "Title\n-----" underlines a heading rather than opening a signature.
+        if r > 0, rule.first == "=" || rule.first == "-",
+           !lines[r - 1].trimmingCharacters(in: .whitespaces).isEmpty { return nil }
+        let under = lines[(r + 1)...].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard (1...12).contains(under.count), under.allSatisfy({ $0.count <= 90 }) else { return nil }
+        // An Outlook-style reply header ("From: …", "Sent: …") is a quote, not a signature.
+        let header = #"^(From|Sent|To|Cc|Subject|Date):\s"#
+        if under.contains(where: { $0.range(of: header, options: [.regularExpression, .caseInsensitive]) != nil }) { return nil }
+        // A table: rows drawn with pipes.
+        if under.contains(where: { $0.hasPrefix("|") && $0.hasSuffix("|") && $0.count > 1 }) { return nil }
+        // Prose: a long line, or a sentence of some length.
+        func prose(_ line: String) -> Bool {
+            let words = line.split(whereSeparator: \.isWhitespace).count
+            return words >= 16 || (words >= 8 && line.last.map { ".!?".contains($0) } == true)
+        }
+        if under.contains(where: prose) { return nil }
+        // Signature-like: a way to reach the person (a link, a mail address, a phone number), or
+        // only names and titles (no sentence endings), as a short section after a "***" isn't.
+        let text = under.joined(separator: "\n")
+        let contact = text.range(of: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, options: .regularExpression) != nil
+            || text.range(of: #"(https?://|www\.)\S+|\b[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/\S*"#, options: [.regularExpression, .caseInsensitive]) != nil
+            || text.range(of: #"\+?\d[\d\s().-]{7,}\d"#, options: .regularExpression) != nil
+        let titles = under.count <= 5 && under.allSatisfy { line in
+            line.split(whereSeparator: \.isWhitespace).count <= 6 && !(line.last.map { ".!?".contains($0) } ?? false)
+        }
+        return contact || titles ? r : nil
     }
 
     /// Where a formatted signature turned to text starts: the run of lines at the end that are
