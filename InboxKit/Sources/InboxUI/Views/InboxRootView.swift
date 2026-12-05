@@ -25,6 +25,7 @@ public struct InboxRootView: View {
     ///   - onHandOffLink: queues a link on the Mac, returning a failure sentence if it couldn't.
     ///   - asker: the Mac's agent behind the ask box under the list; nil for no ask box.
     ///   - askHistory: where the Ask window's exchanges are kept (in memory by default).
+    ///   - receipts: read receipts for sent mail, shown under the person's own messages.
     public init(service: any MailService,
                 scanner: any CodeScanner = PlaceholderCodeScanner(),
                 onPairingLink: @escaping @MainActor (String) async -> String? = { _ in nil },
@@ -32,8 +33,10 @@ public struct InboxRootView: View {
                 opener: MailOpener? = nil,
                 onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil,
                 asker: (any MacAsker)? = nil,
-                askHistory: AskHistoryStore? = nil) {
+                askHistory: AskHistoryStore? = nil,
+                receipts: (any ReceiptSource)? = nil) {
         let model = InboxModel(service: service)
+        model.receiptSource = receipts
         modelState = State(initialValue: model)
         askState = State(initialValue: Self.askModel(asker, history: askHistory, for: model))
         self.scanner = scanner

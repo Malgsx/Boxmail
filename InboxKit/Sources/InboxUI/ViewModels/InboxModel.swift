@@ -14,6 +14,9 @@ public final class InboxModel {
     public let notices: NoticeCenter
     /// The order the person dragged the drawer's rows into.
     public let drawerOrder: DrawerOrder
+    /// Read receipts for sent mail (nil: none shown).
+    @ObservationIgnored public var receiptSource: (any ReceiptSource)?
+    @ObservationIgnored var receiptInterval: Duration = .seconds(20)
     public private(set) var clock: MailClock
     @ObservationIgnored private let clockSource: @MainActor () -> MailClock
     @ObservationIgnored private let preferredSender: @MainActor () -> AccountID?
@@ -376,7 +379,8 @@ public final class InboxModel {
             return
         }
         searching = false
-        let model = ConversationModel(id: row.id, service: service, parent: self)
+        let model = ConversationModel(id: row.id, service: service, parent: self,
+                                      receipts: receiptSource, receiptInterval: receiptInterval)
         conversation = model
         await model.load()
         if row.unread && !row.readOnly { await setRead(row.id, read: true) }

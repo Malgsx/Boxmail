@@ -24,11 +24,38 @@ public final class ConversationModel {
     @ObservationIgnored private var unreadAtOpen: Set<MessageID>?
     @ObservationIgnored let service: any MailService
     @ObservationIgnored weak var parent: InboxModel?
+    /// Read receipts for the person's own sent messages here, by message (tracked ones only).
+    public private(set) var receipts: [MessageID: MessageReceipt] = [:]
+    @ObservationIgnored let receiptSource: (any ReceiptSource)?
+    @ObservationIgnored let receiptInterval: Duration
 
-    init(id: ConversationID, service: any MailService, parent: InboxModel?) {
+    init(id: ConversationID, service: any MailService, parent: InboxModel?,
+         receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(20)) {
         self.id = id
         self.service = service
         self.parent = parent
+        self.receiptSource = receipts
+        self.receiptInterval = receiptInterval
+    }
+
+    /// Asks the Mac which of the person's sent messages here were opened. Quiet when it can't:
+    /// what was known stays.
+    public func refreshReceipts() async {
+        guard let receiptSource, conversation?.messages.contains(where: \.isMe) == true else { return }
+        guard let list = try? await receiptSource.receipts(for: id) else { return }
+        let fresh = Dictionary(list.map { ($0.message, $0) }, uniquingKeysWith: { $1 })
+        if fresh != receipts { receipts = fresh }
+    }
+
+    /// Refreshes the receipts every 20 seconds until the task is cancelled (the conversation
+    /// closed). The screen runs it while it's shown.
+    public func followReceipts() async {
+        guard receiptSource != nil else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: receiptInterval)
+            if Task.isCancelled { return }
+            await refreshReceipts()
+        }
     }
 
     public func load() async {
@@ -37,6 +64,8 @@ public final class ConversationModel {
             if unreadAtOpen == nil { unreadAtOpen = Set(c.messages.filter(\.unread).map(\.id)) }
             conversation = c
             state = .loaded
+            // Alongside, not before: marking it read doesn't wait on the receipts.
+            if receiptSource != nil { Task { await refreshReceipts() } }
         } catch {
             if conversation == nil { state = .failed(InboxModel.sentence(error)) }
         }

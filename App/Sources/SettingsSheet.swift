@@ -72,6 +72,9 @@ struct SettingsSheet: View {
                         .disabled(asThread.wrappedValue)
                     Toggle(AskBar.title, isOn: askBar.projectedValue)
                         .accessibilityIdentifier("ask-bar-setting")
+                    if let receipts = session.receipts {
+                        ReceiptSettingRow(source: receipts)
+                    }
                     let senders = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
                     if senders.count > 1 {
                         Picker(DefaultSender.title, selection: defaultSender.projectedValue) {

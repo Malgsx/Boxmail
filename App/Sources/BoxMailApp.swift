@@ -48,7 +48,8 @@ struct BoxMailApp: App {
                                   opener: NotificationCoordinator.shared.opener,
                                   onHandOffLink: onHandOffLink,
                                   asker: session.asker,
-                                  askHistory: session.askHistory)
+                                  askHistory: session.askHistory,
+                                  receipts: session.receipts)
                         .environment(\.conversationMenuExtras, NotificationCoordinator.shared.menuExtras)
                         // A new service (paired, signed out, turned away) starts the screens over.
                         .id(session.generation)

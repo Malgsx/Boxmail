@@ -64,6 +64,8 @@ public final class AppSession {
     public private(set) var push: PushClient?
     /// The ask box's way to the paired Mac's agent (the demo's own in the demo); nil on Connect.
     public private(set) var asker: (any MacAsker)?
+    /// Read receipts on the paired Mac (the demo's own in the demo); nil on Connect.
+    public private(set) var receipts: (any ReceiptSource)?
     /// Where the Ask window's exchanges are kept: on this iPhone while paired, in memory (empty
     /// at each start) in the demo. Signing out and forgetting the Mac clear it.
     public private(set) var askHistory: AskHistoryStore
@@ -103,6 +105,7 @@ public final class AppSession {
         let demo = DemoMailService(options: .init(scenario: scenario))
         replace(with: demo, phase: .demo)
         asker = DemoAsker(service: demo)
+        receipts = DemoReceipts(service: demo)
         askHistory = .inMemory()
         macName = "Mac Studio"
     }
@@ -153,6 +156,7 @@ public final class AppSession {
         replace(with: live, phase: .mail)
         push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
         asker = AskClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
+        receipts = ReceiptClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
         askHistory = savedAskHistory
         let generation = self.generation
         Task { [weak self] in
@@ -172,6 +176,7 @@ public final class AppSession {
         generation += 1
         if phase != .mail { push = nil }
         asker = nil
+        receipts = nil
     }
 
     /// The Mac stopped letting this iPhone in (signed out there, or the key removed): Connect,

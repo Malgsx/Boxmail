@@ -47,6 +47,9 @@ struct ConversationScreen: View {
             }
         }
         .accessibilityAction(.escape) { inbox.closeConversation() }
+        // Receipts refresh every 20 seconds while this is on screen, and stop when it closes.
+        .task(id: model.id) { await model.followReceipts() }
+        .animation(Motion.fade(reduceMotion), value: model.receipts)
         // A link in a formatted message opens only once the person has seen where it goes.
         .alert(Words.openLinkTitle, isPresented: Binding(get: { model.pendingLink != nil }, set: { if !$0 { model.pendingLink = nil } }),
                presenting: model.pendingLink) { link in
@@ -139,6 +142,7 @@ struct ConversationScreen: View {
                                     .background(palette.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
                             }
+                            receiptLine(message, trailing: ThreadStyle.isBubble(message) && !inFull.contains(message.id))
                         }
                         .padding(.top, index == 0 ? 10 : 0)
                         .id(message.id)
@@ -195,6 +199,8 @@ struct ConversationScreen: View {
                                 FoldLine(message: message, date: inbox.clock.listDate(message.date)) { model.toggle(message.id) }
                                     .padding(.top, index == 0 ? 18 : 0)
                             }
+                            receiptLine(message, trailing: false)
+                                .padding(.leading, -12)
                         }
                         .id(message.id)
                     }
@@ -209,6 +215,16 @@ struct ConversationScreen: View {
                 // Newest on top opens at the top; oldest first may open on the one to read.
                 if let anchor = model.scrollAnchor(newestFirst: newestFirst) { proxy.scrollTo(anchor, anchor: .top) }
             }
+        }
+    }
+
+    /// Whether the person's sent message was opened, when the Mac tracks it (nothing otherwise).
+    @ViewBuilder private func receiptLine(_ message: Message, trailing: Bool) -> some View {
+        if message.isMe, let receipt = model.receipts[message.id] {
+            ReceiptLine(receipt: receipt, clock: inbox.clock)
+                .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
+                .padding(.top, trailing ? -6 : 2)
+                .transition(.opacity)
         }
     }
 
