@@ -75,6 +75,7 @@ public final class AppSession {
     @ObservationIgnored private let transport: @Sendable (AuthEndpoint) -> any HTTPTransport
     @ObservationIgnored private let options: LiveMailService.Options
     @ObservationIgnored private var manager: SessionManager?
+    @ObservationIgnored private var activeTransport: (any HTTPTransport)?
     @ObservationIgnored private var busy = false
     @ObservationIgnored private let savedAskHistory: AskHistoryStore
     /// The drawer's dragged order, reset with the pairing.
@@ -119,13 +120,7 @@ public final class AppSession {
             replace(with: UnpairedMailService(), phase: .connect)
             return
         }
-        let state = await manager.state
         guard let endpoint = await manager.endpoint else {
-            replace(with: UnpairedMailService(), phase: .connect)
-            return
-        }
-        if state == .failed(.unknownOrRemovedDevice) {
-            notice = LiveMap.pairAgain
             replace(with: UnpairedMailService(), phase: .connect)
             return
         }
@@ -133,11 +128,14 @@ public final class AppSession {
     }
 
     /// The session manager over the stores. A saved record that can't be read (a key that's gone)
-    /// is forgotten: this iPhone pairs again.
+    /// is forgotten: this iPhone pairs again; transient Keychain unavailability leaves it intact.
     private func makeManager() -> SessionManager? {
         if let manager { return manager }
         do {
             manager = try SessionManager(http: authHTTP, keyStore: stores.keys, sessionStore: stores.sessions)
+        } catch AuthError.secureStorageTemporarilyUnavailable {
+            notice = "\(AppIdentity.displayName) couldn't read this iPhone's Keychain right now. Try again."
+            return nil
         } catch {
             stores.wipe()
             notice = "This iPhone's saved connection couldn't be read. Connect it again."
@@ -148,15 +146,16 @@ public final class AppSession {
 
     private func open(_ endpoint: AuthEndpoint, manager: SessionManager) {
         let auth = SessionAuth(manager: manager, endpoint: endpoint)
-        let live = LiveMailService(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint), options: options) { [weak self] in
+        let shared = transport(endpoint)
+        let live = LiveMailService(baseURL: endpoint.baseURL, auth: auth, transport: shared, options: options) { [weak self] in
             await self?.admissionLost()
         }
         macAddress = endpoint.baseURL
         macName = nil
-        replace(with: live, phase: .mail)
-        push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
-        asker = AskClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
-        receipts = ReceiptClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
+        replace(with: live, phase: .mail, transport: shared)
+        push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: shared)
+        asker = AskClient(baseURL: endpoint.baseURL, auth: auth, transport: shared)
+        receipts = ReceiptClient(baseURL: endpoint.baseURL, auth: auth, transport: shared)
         askHistory = savedAskHistory
         let generation = self.generation
         Task { [weak self] in
@@ -167,10 +166,14 @@ public final class AppSession {
         }
     }
 
-    private func replace(with service: any MailService, phase: Phase) {
+    private func replace(with service: any MailService, phase: Phase, transport: (any HTTPTransport)? = nil) {
         if let old = self.service as? LiveMailService {
             Task { await old.close() }
         }
+        if let previous = activeTransport as? URLSessionTransport {
+            previous.session.invalidateAndCancel()
+        }
+        activeTransport = transport
         self.service = service
         self.phase = phase
         generation += 1
@@ -185,6 +188,8 @@ public final class AppSession {
         guard phase == .mail else { return }
         savedAskHistory.clear()
         drawerOrder.reset()
+        manager = nil
+        stores.wipe()
         notice = LiveMap.pairAgain
         macName = nil
         macAddress = nil
@@ -239,9 +244,6 @@ public final class AppSession {
 
     // MARK: Leaving
 
-    /// Signs this iPhone out on every Mac, then shows Connect. Returns a sentence when the Macs
-    /// couldn't confirm it (this iPhone is signed out either way).
-    @discardableResult
     /// The accounts on the paired Mac, for Settings.
     public func accounts() async -> [InboxUI.Account] {
         (try? await service.directory())?.accounts ?? []
@@ -260,6 +262,9 @@ public final class AppSession {
         }
     }
 
+    /// Signs this iPhone out on every Mac, then shows Connect. Returns a sentence when the Macs
+    /// couldn't confirm it (this iPhone is signed out either way).
+    @discardableResult
     public func signOut() async -> String? {
         guard phase == .mail || phase == .connect, let manager = makeManager() else { return nil }
         try? await push?.unregister()

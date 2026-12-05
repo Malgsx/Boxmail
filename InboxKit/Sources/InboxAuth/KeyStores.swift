@@ -177,6 +177,15 @@ private struct KeychainItem: Sendable {
         ]
     }
 
+    private static func mapStatus(_ status: OSStatus) -> AuthError {
+        switch status {
+        case errSecInteractionNotAllowed, errSecNotAvailable, errSecAuthFailed:
+            return .secureStorageTemporarilyUnavailable
+        default:
+            return .secureStorageFailure
+        }
+    }
+
     func read() throws -> Data? {
         var request = query
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -185,7 +194,7 @@ private struct KeychainItem: Sendable {
         let status = SecItemCopyMatching(request as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
-            throw AuthError.secureStorageFailure
+            throw Self.mapStatus(status)
         }
         return data
     }
@@ -196,27 +205,29 @@ private struct KeychainItem: Sendable {
         request[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(request as CFDictionary, nil)
         if status == errSecDuplicateItem { return false }
-        guard status == errSecSuccess else { throw AuthError.secureStorageFailure }
+        guard status == errSecSuccess else { throw Self.mapStatus(status) }
         return true
     }
 
     func replace(_ data: Data) throws {
         if try insert(data) { return }
         let update = [kSecValueData as String: data]
-        guard SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecSuccess else {
-            throw AuthError.secureStorageFailure
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        guard status == errSecSuccess else {
+            throw Self.mapStatus(status)
         }
     }
 
     func delete() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw AuthError.secureStorageFailure
+            throw Self.mapStatus(status)
         }
     }
 }
 
 func storageOperation<T>(_ operation: () throws -> T) throws -> T {
     do { return try operation() }
+    catch let error as AuthError { throw error }
     catch { throw AuthError.secureStorageFailure }
 }

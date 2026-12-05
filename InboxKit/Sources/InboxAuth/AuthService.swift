@@ -197,7 +197,7 @@ struct AuthService: Sendable {
         let lifetime = session.credential.expiration.timeIntervalSince(now())
         guard DeviceIdentity.isDeviceID(session.device.id), session.device.kind == "token",
               expectedID.map({ $0 == session.device.id }) ?? true, session.credential.isBearerSafe,
-              lifetime > 0, lifetime <= maxLifetime + 300 else {
+              lifetime > 0, lifetime <= maxLifetime + 86_400 else {
             throw AuthError.invalidResponse
         }
         return session

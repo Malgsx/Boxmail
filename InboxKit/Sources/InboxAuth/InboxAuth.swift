@@ -23,6 +23,7 @@ public enum AuthError: String, Error, LocalizedError, Sendable {
     case serverRejected
     case remoteSignOutUnconfirmed
     case secureStorageFailure
+    case secureStorageTemporarilyUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -46,6 +47,7 @@ public enum AuthError: String, Error, LocalizedError, Sendable {
         case .serverRejected: "Inbox declined the request."
         case .remoteSignOutUnconfirmed: "Signed out on this device. Sign-out on the Macs could not be confirmed."
         case .secureStorageFailure: "Inbox could not access secure storage."
+        case .secureStorageTemporarilyUnavailable: "Inbox could not access secure storage right now."
         }
     }
 }

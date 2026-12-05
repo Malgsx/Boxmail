@@ -69,17 +69,19 @@ public actor LiveMailService: MailService {
 
     // What's known
     private var dir: DirectoryPage?
+    private var dirGeneration: UInt64 = 0
     private var draftCount: Int?
     private var revision: UInt64 = 0
     private var mac: String?
     private var macTries = 0
+    private var loadingMacName = false
     private var shown: [UIConversationID: Shown] = [:]
     private var splitCache: [Place: [TabInfo]] = [:]
     private var epoch: UInt64 = 0
-    private var newMailAfter: Int64?
 
     // The open conversation and its text
     private var open: UIConversationID?
+    private var openGeneration: UInt64 = 0
     private var bodyFailures: [WireMessageID: String] = [:]
     private var attempted: Set<WireMessageID> = []
     private var hydrating: [UIConversationID: Task<Void, Never>] = [:]
@@ -88,6 +90,7 @@ public actor LiveMailService: MailService {
     private var htmlCache: [WireMessageID: HtmlBody?] = [:]
     private var htmlBytes = 0
     private var htmlRefused: Set<WireMessageID> = []
+    private var loadingHTML: Set<WireMessageID> = []
     static let htmlBudget = 32 * 1024 * 1024
     /// The most messages one read asks HTML for (the newest first).
     static let htmlPerRead = 16
@@ -100,6 +103,7 @@ public actor LiveMailService: MailService {
 
     // The stream and who listens
     private var stream: LiveMap.Stream = .connecting
+    private var suspended = false
     private var lost = false
     private var pump: Task<Void, Never>?
     private var listeners: [UUID: AsyncStream<MailChange>.Continuation] = [:]
@@ -127,12 +131,14 @@ public actor LiveMailService: MailService {
 
     /// Opens the event stream if it isn't open. `changes()` does this too.
     public func start() {
+        suspended = false
         ensurePump()
     }
 
     /// Closes the event stream (the app went to the background: iOS would cut it anyway, and a
     /// device has eight streams in all). `catchUp()` opens it again.
     public func suspend() {
+        suspended = true
         pump?.cancel()
         pump = nil
         stream = .connecting
@@ -149,27 +155,14 @@ public actor LiveMailService: MailService {
         listeners.removeAll()
     }
 
-    /// Back in the foreground: the stream again, unread arrivals since the last look (`NewMail`),
-    /// and a re-read of what's on screen. Returns how many unread messages arrived meanwhile.
+    /// Back in the foreground: reopens the stream and re-reads what's on screen.
     @discardableResult
     public func catchUp() async -> Int {
         guard !lost else { return 0 }
+        suspended = false
         ensurePump()
-        // What's on screen is read again at once; the count of what arrived meanwhile follows.
         refreshAll()
-        var arrived = 0
-        do {
-            if let after = newMailAfter {
-                let page = try await client.newMail(after: after)
-                arrived = page.items.count
-                newMailAfter = page.last
-            } else {
-                newMailAfter = try await client.newMail(after: 0, limit: 1).last
-            }
-        } catch {
-            if Admission.lost(error) { await loseAdmission() }
-        }
-        return arrived
+        return 0
     }
 
     /// Whether this service can no longer reach the Mac as this device (pair again).
@@ -234,16 +227,17 @@ public actor LiveMailService: MailService {
     }
 
     private func ensurePump() {
-        guard pump == nil, !lost else { return }
+        guard pump == nil, !lost, !suspended else { return }
         let client = self.client
         let policy = options.reconnect
         pump = Task { [weak self] in
             var delay = policy.initialDelay
             while !Task.isCancelled {
+                var readyAt: Date?
                 do {
                     for try await event in client.events(policy: policy) {
                         guard let self else { return }
-                        delay = policy.initialDelay
+                        if case .ready = event, readyAt == nil { readyAt = Date() }
                         await self.handle(event)
                     }
                 } catch is CancellationError {
@@ -251,6 +245,9 @@ public actor LiveMailService: MailService {
                 } catch {
                     guard let self else { return }
                     if await self.streamFailed(error) { return }
+                }
+                if let readyAt, Date().timeIntervalSince(readyAt) >= 15 {
+                    delay = policy.initialDelay
                 }
                 if Task.isCancelled { return }
                 guard let self else { return }
@@ -264,10 +261,6 @@ public actor LiveMailService: MailService {
     /// The stream ended on what its own retrying can't fix. True when nothing can (pair again).
     private func streamFailed(_ error: any Error) async -> Bool {
         if Admission.lost(error) {
-            await loseAdmission()
-            return true
-        }
-        if case InboxError.unsupportedProtocol = error {
             await loseAdmission()
             return true
         }
@@ -297,7 +290,7 @@ public actor LiveMailService: MailService {
         case .ready:
             let was = stream
             stream = .up
-            if was != .up { enqueue(.connection) }
+            if was != .up { refreshAll() }
         case .refreshRequired:
             refreshAll()
         case .notice(.changed(let c)):
@@ -355,7 +348,10 @@ public actor LiveMailService: MailService {
     }
 
     private func readDirectory() async throws -> DirectoryPage {
+        dirGeneration &+= 1
+        let gen = dirGeneration
         let page = try await client.directory()
+        guard gen == dirGeneration else { return dir ?? page }
         let first = dir == nil
         dir = page
         revision = max(revision, page.revision)
@@ -379,8 +375,10 @@ public actor LiveMailService: MailService {
     }
 
     private func loadMacName() async {
-        guard mac == nil, macTries < 3, !lost else { return }
+        guard mac == nil, !loadingMacName, macTries < 3, !lost else { return }
+        loadingMacName = true
         macTries += 1
+        defer { loadingMacName = false }
         struct Mesh: Decodable {
             struct Server: Decodable { let id: String; let name: String? }
             let me: String?
@@ -397,6 +395,7 @@ public actor LiveMailService: MailService {
             let mesh = try JSONDecoder().decode(Mesh.self, from: data)
             if let name = mesh.servers.first(where: { $0.id == mesh.me })?.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
                 mac = name
+                enqueue(.connection)
             }
         } catch {
             if Admission.lost(error) { await loseAdmission() }
@@ -418,7 +417,9 @@ public actor LiveMailService: MailService {
     public func connection() async -> ConnectionState {
         if lost { return ConnectionState(macName: mac, status: .notPaired) }
         ensurePump()
-        await loadMacName()
+        if mac == nil && !loadingMacName && macTries < 3 {
+            Task { [weak self] in await self?.loadMacName() }
+        }
         if lost { return ConnectionState(macName: mac, status: .notPaired) }
         return ConnectionState(macName: mac, status: LiveMap.status(dir, stream: stream, now: options.now()))
     }
@@ -571,21 +572,25 @@ public actor LiveMailService: MailService {
             if m.header.mime?.lowercased() == "text/plain" { continue }
             if !m.header.parts.isEmpty, !m.header.parts.contains(where: { $0.mime.lowercased() == "text/html" }),
                m.header.mime?.lowercased().hasPrefix("multipart/") != true { continue }
-            guard !htmlRefused.contains(m.id), asked < Self.htmlPerRead else { continue }
+            guard !htmlRefused.contains(m.id), !loadingHTML.contains(m.id), asked < Self.htmlPerRead else { continue }
             asked += 1
             wanted[cursors[m.id] ?? "", default: []].append(m.id)
         }
         for (cursor, ids) in wanted.sorted(by: { $0.key < $1.key }) {
+            let freshIDs = ids.filter { htmlCache[$0] == nil && !loadingHTML.contains($0) }
+            guard !freshIDs.isEmpty else { continue }
+            loadingHTML.formUnion(freshIDs)
+            defer { loadingHTML.subtract(freshIDs) }
             do {
-                let answer = try await client.readerWithBodies(key, after: cursor.isEmpty ? nil : cursor, bodies: ids)
-                for id in ids {
+                let answer = try await client.readerWithBodies(key, after: cursor.isEmpty ? nil : cursor, bodies: freshIDs)
+                for id in freshIDs {
                     let body = answer.body(for: id)
                     keepHTML(body, for: id)
                     if let body { out[id] = body }
                 }
             } catch {
                 if Admission.lost(error) { await loseAdmission() }
-                htmlRefused.formUnion(ids)
+                htmlRefused.formUnion(freshIDs)
             }
         }
         return out
@@ -633,7 +638,7 @@ public actor LiveMailService: MailService {
     private func missingHTML(_ messages: [ReaderMessage]) -> Bool {
         messages.contains { m in
             if case .notFetched = m.text { return false }
-            if htmlCache[m.id] != nil || htmlRefused.contains(m.id) { return false }
+            if htmlCache[m.id] != nil || htmlRefused.contains(m.id) || loadingHTML.contains(m.id) { return false }
             if m.header.mime?.lowercased() == "text/plain" { return false }
             return m.header.parts.isEmpty || m.header.parts.contains { $0.mime.lowercased() == "text/html" }
                 || m.header.mime?.lowercased().hasPrefix("multipart/") == true
@@ -655,8 +660,15 @@ public actor LiveMailService: MailService {
         if open == id, got.count > before { enqueue(.conversation(id)) }
     }
 
+    private static func htmlSize(_ body: HtmlBody?) -> Int {
+        (body?.html.utf8.count ?? 0) + (body?.inlineImages.reduce(0) { $0 + $1.bytes.count } ?? 0)
+    }
+
     private func keepHTML(_ body: HtmlBody?, for id: WireMessageID) {
-        let size = (body?.html.utf8.count ?? 0) + (body?.inlineImages.reduce(0) { $0 + $1.bytes.count } ?? 0)
+        if let existing = htmlCache[id] {
+            htmlBytes = max(0, htmlBytes - Self.htmlSize(existing))
+        }
+        let size = Self.htmlSize(body)
         if htmlBytes + size > Self.htmlBudget {
             htmlCache.removeAll()
             htmlBytes = 0
@@ -672,9 +684,11 @@ public actor LiveMailService: MailService {
             // HTML the reader doesn't have yet follows with another `.conversation`.
             let reload = open == id
             if open != id {
+                openGeneration &+= 1
                 for (other, task) in hydrating where other != id { task.cancel(); hydrating[other] = nil }
                 open = id
             }
+            let gen = openGeneration
             _ = try await currentDirectory()
             let page: ReaderPage
             let messages: [ReaderMessage]
@@ -696,7 +710,7 @@ public actor LiveMailService: MailService {
             var answered = page
             if liveKey != key {
                 answered.key = liveKey
-                open = liveID
+                if gen == openGeneration { open = liveID }
                 // Where it was listed carries over: actions go by the current key from here on.
                 if shown[liveID] == nil, let seen = shown[id] {
                     shown[liveID] = Shown(key: liveKey, scope: seen.scope, revision: max(seen.revision, page.revision), view: seen.view)
@@ -726,16 +740,17 @@ public actor LiveMailService: MailService {
             .prefix(max(0, options.hydrateAhead))
             .map(\.id)
         guard !wanted.isEmpty else { return }
-        attempted.formUnion(wanted)
         let client = self.client
         hydrating[id] = Task { [weak self] in
             for message in wanted {
                 if Task.isCancelled { break }
                 do {
                     try await client.hydrate(key, message: message)
+                    await self?.markAttempted(message)
                 } catch is CancellationError {
                     break
                 } catch {
+                    await self?.markAttempted(message)
                     await self?.bodyFailed(message, error)
                 }
                 await self?.enqueue(.conversation(id))
@@ -743,6 +758,8 @@ public actor LiveMailService: MailService {
             await self?.fetchDone(id)
         }
     }
+
+    private func markAttempted(_ message: WireMessageID) { attempted.insert(message) }
 
     private func fetchDone(_ id: UIConversationID) { hydrating[id] = nil }
 
@@ -762,7 +779,9 @@ public actor LiveMailService: MailService {
             let wire = LiveID.message(message)
             bodyFailures[wire] = nil
             attempted.insert(wire)
-            htmlCache[wire] = nil
+            if let existing = htmlCache.removeValue(forKey: wire) {
+                htmlBytes = max(0, htmlBytes - Self.htmlSize(existing))
+            }
             htmlRefused.remove(wire)
             do {
                 try await client.hydrate(key, message: wire)

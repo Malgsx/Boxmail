@@ -393,6 +393,7 @@ public final class InboxClient: Sendable {
         var connectedBefore = false
         while !Task.isCancelled {
             var greeted = false
+            var greetedAt: Date?
             do {
                 var request = try await makeRequest("/api/events", accept: "text/event-stream")
                 request.timeoutInterval = policy.idleTimeout
@@ -403,14 +404,17 @@ public final class InboxClient: Sendable {
                         guard head.status == 200 else { throw Self.statusError(head, body: Data()) }
                     case .bytes(let data):
                         for payload in parser.feed(data) {
-                            guard let event = try? decoder.decode(ServiceEvent.self, from: Data(payload.utf8)) else { continue }
+                            guard let event = try? decoder.decode(ServiceEvent.self, from: Data(payload.utf8)) else {
+                                continuation.yield(.refreshRequired(missed: 1))
+                                continue
+                            }
                             switch event {
                             case .hello(let hello):
                                 guard hello.protocol == InboxLimits.protocolVersion else {
                                     throw InboxError.unsupportedProtocol(hello.protocol)
                                 }
                                 greeted = true
-                                delay = policy.initialDelay
+                                greetedAt = Date()
                                 continuation.yield(event)
                             case .ready:
                                 continuation.yield(event)
@@ -430,6 +434,9 @@ public final class InboxClient: Sendable {
                 // A dropped connection, a 503, a timeout: try again.
             }
             if greeted { connectedBefore = true }
+            if let greetedAt, Date().timeIntervalSince(greetedAt) >= 15 {
+                delay = policy.initialDelay
+            }
             if Task.isCancelled { break }
             continuation.yield(.disconnected(retryIn: delay))
             do {
