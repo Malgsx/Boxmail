@@ -7,9 +7,22 @@ import Observation
 public protocol ReceiptSource: Sendable {
     /// The tracked messages the person sent in this conversation (none for untracked ones).
     func receipts(for conversation: ConversationID) async throws -> [MessageReceipt]
-    /// Whether the Mac tracks mail sent from now on (one setting for the whole Mac).
-    func isEnabled() async throws -> Bool
+    /// Whether the Mac tracks mail sent from now on (one setting for the whole Mac), and whether
+    /// it can just now.
+    func settings() async throws -> ReceiptSettings
     func setEnabled(_ enabled: Bool) async throws
+}
+
+public struct ReceiptSettings: Equatable, Sendable {
+    public var enabled: Bool
+    /// False while the Mac's remote access for the receipt pictures is down: sent mail goes
+    /// untracked until it's back.
+    public var ready: Bool
+
+    public init(enabled: Bool, ready: Bool = true) {
+        self.enabled = enabled
+        self.ready = ready
+    }
 }
 
 public enum ReceiptError: Error, Equatable, Sendable {
@@ -65,6 +78,7 @@ public enum ReceiptWords {
     public static let footnote = "Recipients aren't told. Some mail apps open mail by themselves or block pictures, so a receipt is a good hint, not proof."
     public static let unsupported = "Update Box Mail on your Mac to use read receipts."
     public static let couldntChange = "Your Mac couldn't change this. Try again."
+    public static let notReady = "Read receipts need remote access on your Mac."
     public static let notOpened = "Not opened yet"
     public static let maybeAutomatic = "Opened (may be automatic)"
     public static let opensTitle = "Opens"
@@ -100,6 +114,12 @@ public enum ReceiptWords {
     }
 }
 
+extension ReceiptSettingModel {
+    /// The line under the switch saying the Mac can't track mail just now (nil when it can, or
+    /// when receipts are off).
+    public var notReadyLine: String? { state == .ready && enabled && !ready ? ReceiptWords.notReady : nil }
+}
+
 /// The Settings switch for the Mac's read receipts: reads the setting, changes it at once and
 /// puts it back with a word if the Mac refuses; says to update the Mac when it can't do this.
 @MainActor @Observable
@@ -115,6 +135,8 @@ public final class ReceiptSettingModel {
 
     public private(set) var state: State = .loading
     public private(set) var enabled = false
+    /// The Mac can track mail just now (its remote access is up).
+    public private(set) var ready = true
     /// A short sentence after a change that didn't take.
     public private(set) var problem: String?
     @ObservationIgnored private let source: any ReceiptSource
@@ -125,7 +147,9 @@ public final class ReceiptSettingModel {
 
     public func load() async {
         do {
-            enabled = try await source.isEnabled()
+            let s = try await source.settings()
+            enabled = s.enabled
+            ready = s.ready
             state = .ready
         } catch ReceiptError.unsupported {
             state = .unsupported
@@ -141,6 +165,8 @@ public final class ReceiptSettingModel {
         problem = nil
         do {
             try await source.setEnabled(on)
+            // Whether it can track just now comes with the setting: read it again, quietly.
+            if let s = try? await source.settings(), state == .ready { ready = s.ready }
         } catch ReceiptError.unsupported {
             enabled = was
             state = .unsupported

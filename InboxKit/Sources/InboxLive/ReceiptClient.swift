@@ -60,10 +60,19 @@ public actor ReceiptClient: ReceiptSource {
         }
     }
 
-    public func isEnabled() async throws -> Bool {
+    /// `{"enabled": bool, "ready": bool}`; a Mac that doesn't say `ready` is taken as ready.
+    public func settings() async throws -> ReceiptSettings {
         let (data, _) = try await exchange(try await request("GET", url: baseURL.appendingPathComponent("api/receipts/settings")))
-        struct Wire: Decodable { var enabled: Bool }
-        return try JSONDecoder().decode(Wire.self, from: data).enabled
+        return try Self.decodeSettings(data)
+    }
+
+    static func decodeSettings(_ data: Data) throws -> ReceiptSettings {
+        struct Wire: Decodable {
+            var enabled: Bool
+            var ready: Bool?
+        }
+        let w = try JSONDecoder().decode(Wire.self, from: data)
+        return ReceiptSettings(enabled: w.enabled, ready: w.ready ?? true)
     }
 
     public func setEnabled(_ enabled: Bool) async throws {

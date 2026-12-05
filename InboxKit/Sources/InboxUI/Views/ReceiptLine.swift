@@ -30,7 +30,8 @@ struct ReceiptLine: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(receipt.opens.isEmpty)
+        // With no opens to list it does nothing, but isn't dimmed: "Not opened yet" reads as clearly.
+        .allowsHitTesting(!receipt.opens.isEmpty)
         // A change while the thread is open: the words cross over in place.
         .animation(Motion.fade(reduceMotion), value: status)
         .accessibilityLabel("Read receipt: \(status)")

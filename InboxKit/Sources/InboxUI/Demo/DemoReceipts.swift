@@ -12,7 +12,7 @@ public actor DemoReceipts: ReceiptSource {
         self.now = now
     }
 
-    public func isEnabled() async throws -> Bool { enabled }
+    public func settings() async throws -> ReceiptSettings { ReceiptSettings(enabled: enabled) }
 
     public func setEnabled(_ enabled: Bool) async throws { self.enabled = enabled }
 

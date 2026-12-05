@@ -58,7 +58,7 @@ import InboxUI
         mac.replies = [(status, "")]
         let client = ReceiptClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
         await #expect(throws: error) { _ = try await client.receipts(for: conversation("work", "t1")) }
-        await #expect(throws: error) { _ = try await client.isEnabled() }
+        await #expect(throws: error) { _ = try await client.settings() }
         await #expect(throws: error) { try await client.setEnabled(true) }
     }
 
@@ -66,13 +66,20 @@ import InboxUI
         let mac = AskMac()
         mac.replies = [(200, #"{"enabled":true}"#), (204, "")]
         let client = ReceiptClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
-        #expect(try await client.isEnabled())
+        #expect(try await client.settings() == ReceiptSettings(enabled: true, ready: true), "no 'ready': taken as ready")
         try await client.setEnabled(false)
         #expect(mac.requests.map(\.httpMethod) == ["GET", "PUT"])
         #expect(mac.requests.map { $0.url?.absoluteString } == ["https://route.tunnel.example/api/receipts/settings",
                                                                 "https://route.tunnel.example/api/receipts/settings"])
         let body = try #require(try JSONSerialization.jsonObject(with: mac.requests[1].httpBody ?? Data()) as? [String: Any])
         #expect(body.count == 1 && body["enabled"] as? Bool == false)
+    }
+
+    @Test func readyIsReadWhenTheMacSaysIt() throws {
+        #expect(try ReceiptClient.decodeSettings(Data(#"{"enabled":true,"ready":false}"#.utf8)) == ReceiptSettings(enabled: true, ready: false))
+        #expect(try ReceiptClient.decodeSettings(Data(#"{"enabled":false,"ready":true}"#.utf8)) == ReceiptSettings(enabled: false, ready: true))
+        #expect(try ReceiptClient.decodeSettings(Data(#"{"enabled":true,"ready":null}"#.utf8)).ready)
+        #expect(throws: (any Error).self) { try ReceiptClient.decodeSettings(Data(#"{"ready":true}"#.utf8)) }
     }
 
     @Test func aGarbledAnswerIsAnError() async throws {

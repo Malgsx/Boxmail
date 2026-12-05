@@ -16,6 +16,13 @@ struct ReceiptSettingRow: View {
             Toggle(ReceiptWords.title, isOn: Binding(get: { m.enabled }, set: { on in Task { await m.set(on) } }))
                 .disabled(m.state != .ready)
                 .accessibilityIdentifier("receipts-setting")
+            if let line = m.notReadyLine {
+                Label(line, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("receipts-not-ready")
+            }
             Text(m.state == .unsupported ? ReceiptWords.unsupported : (m.problem ?? ReceiptWords.footnote))
                 .font(.footnote)
                 .foregroundStyle(m.problem != nil ? Color.red : Color.secondary)

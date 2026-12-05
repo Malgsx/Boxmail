@@ -5,7 +5,7 @@ import Testing
 /// The Mac's receipts, scripted: answers in turn (the last repeats), counted.
 actor ScriptedReceipts: ReceiptSource {
     var answers: [Result<[MessageReceipt], any Error>]
-    var enabled: Result<Bool, any Error> = .success(false)
+    var enabled: Result<ReceiptSettings, any Error> = .success(ReceiptSettings(enabled: false))
     var setResult: Result<Void, any Error> = .success(())
     private(set) var asked = 0
     private(set) var sets: [Bool] = []
@@ -18,14 +18,14 @@ actor ScriptedReceipts: ReceiptSource {
         return try next.get()
     }
 
-    func isEnabled() async throws -> Bool { try enabled.get() }
+    func settings() async throws -> ReceiptSettings { try enabled.get() }
 
     func setEnabled(_ enabled: Bool) async throws {
         sets.append(enabled)
         try setResult.get()
     }
 
-    func configure(enabled: Result<Bool, any Error>? = nil, set: Result<Void, any Error>? = nil) {
+    func configure(enabled: Result<ReceiptSettings, any Error>? = nil, set: Result<Void, any Error>? = nil) {
         if let enabled { self.enabled = enabled }
         if let set { self.setResult = set }
     }
@@ -179,7 +179,7 @@ func settled(_ check: @MainActor () -> Bool) async -> Bool {
 @Suite struct ReceiptSettingTests {
     @Test func readsAndChanges() async {
         let source = ScriptedReceipts([.success([])])
-        await source.configure(enabled: .success(false))
+        await source.configure(enabled: .success(ReceiptSettings(enabled: false)))
         let m = ReceiptSettingModel(source: source)
         #expect(m.state == .loading)
         await m.load()
@@ -191,7 +191,7 @@ func settled(_ check: @MainActor () -> Bool) async -> Bool {
 
     @Test func aRefusedChangeGoesBackAndSaysSo() async {
         let source = ScriptedReceipts([.success([])])
-        await source.configure(enabled: .success(true), set: .failure(ReceiptError.refused(500)))
+        await source.configure(enabled: .success(ReceiptSettings(enabled: true)), set: .failure(ReceiptError.refused(500)))
         let m = ReceiptSettingModel(source: source)
         await m.load()
         await m.set(false)
@@ -208,6 +208,30 @@ func settled(_ check: @MainActor () -> Bool) async -> Bool {
         await m.set(true)
         #expect(await source.sets.isEmpty, "a change went to a Mac that can't take it")
         #expect(ReceiptWords.unsupported.contains("Update Box Mail on your Mac"))
+    }
+
+    @Test func onButNotReadySaysTheMacNeedsRemoteAccess() async {
+        let source = ScriptedReceipts([.success([])])
+        await source.configure(enabled: .success(ReceiptSettings(enabled: true, ready: false)))
+        let m = ReceiptSettingModel(source: source)
+        await m.load()
+        #expect(m.enabled && !m.ready)
+        #expect(m.notReadyLine == "Read receipts need remote access on your Mac.")
+        // Off, there's nothing to warn about.
+        await source.configure(enabled: .success(ReceiptSettings(enabled: false, ready: false)))
+        await m.set(false)
+        #expect(m.notReadyLine == nil)
+    }
+
+    @Test func turningItOnLearnsWhetherItsReady() async {
+        let source = ScriptedReceipts([.success([])])
+        await source.configure(enabled: .success(ReceiptSettings(enabled: false, ready: true)))
+        let m = ReceiptSettingModel(source: source)
+        await m.load()
+        #expect(m.notReadyLine == nil)
+        await source.configure(enabled: .success(ReceiptSettings(enabled: true, ready: false)))
+        await m.set(true)
+        #expect(m.enabled && m.notReadyLine == ReceiptWords.notReady)
     }
 
     @Test func aMacThatCantBeReachedLeavesItOff() async {
@@ -233,8 +257,8 @@ func settled(_ check: @MainActor () -> Bool) async -> Bool {
         let notebook = try await receipts.receipts(for: id("New empty states for the notebook view"))
         #expect(ReceiptWords.status(notebook[0], clock: clock) == "Opened (may be automatic)")
         #expect(try await receipts.receipts(for: id("Lunch?")).isEmpty)
-        #expect(try await receipts.isEnabled())
+        #expect(try await receipts.settings() == ReceiptSettings(enabled: true, ready: true))
         try await receipts.setEnabled(false)
-        #expect(try await receipts.isEnabled() == false)
+        #expect(try await receipts.settings().enabled == false)
     }
 }
