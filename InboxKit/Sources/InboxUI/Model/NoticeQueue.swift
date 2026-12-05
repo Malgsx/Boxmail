@@ -10,12 +10,14 @@ public enum NoticeUndo: Sendable, Hashable {
     case send(OutgoingID)
     /// A discarded draft; lives only as long as its notice would.
     case discardedDraft(DraftID)
+    /// A draft put away that couldn't be saved: Undo opens it again, as it was.
+    case unsavedDraft(DraftID)
 
     /// Undos that live only in their notice move into the history with a deadline.
     var livesOnlyInNotice: Bool {
         switch self {
         case .action, .batch: false
-        case .send, .discardedDraft: true
+        case .send, .discardedDraft, .unsavedDraft: true
         }
     }
 }

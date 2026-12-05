@@ -76,13 +76,6 @@ public actor SessionManager {
         }
     }
 
-    public init(keychainService: String) throws {
-        try self.init(
-            keyStore: KeychainDeviceKeyStore(service: keychainService),
-            sessionStore: KeychainSessionStore(service: keychainService)
-        )
-    }
-
     /// Yields the current state and subsequent changes; never includes a token or pairing URL.
     public func states() -> AsyncStream<SignInState> {
         let id = UUID()
@@ -245,7 +238,9 @@ public actor SessionManager {
     /// Revokes this key across the mesh, then clears local state. If the server could not confirm
     /// revocation, the device still signs out locally and the caller receives a typed error.
     public func signOut() async throws {
-        guard !busy, refresh == nil else { throw AuthError.operationInProgress }
+        guard !busy else { throw AuthError.operationInProgress }
+        if let refresh { _ = try? await refresh.value }
+        guard !busy else { throw AuthError.operationInProgress }
         guard let endpoint, let deviceID else {
             try clearLocal(state: .signedOut)
             return

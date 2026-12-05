@@ -12,8 +12,11 @@ struct FormattedBody: View {
     let message: Message
     let prepared: ReaderHTML.Prepared
     let model: ConversationModel
+    var bleed: CGFloat = 20
     @Environment(\.palette) private var palette
     @State private var measured: Double?
+    /// The web view's process died more often than it's worth reloading: the message's text.
+    @State private var gaveUp = false
 
     var body: some View {
         let images = model.imagesShown(for: message)
@@ -24,37 +27,52 @@ struct FormattedBody: View {
             .background {
                 if band {
                     // The light page's own tone (Paper, light), to the column's edges.
-                    Color(red: 0.985, green: 0.985, blue: 0.978).padding(.horizontal, -20)
+                    Color(red: 0.985, green: 0.985, blue: 0.978).padding(.horizontal, -bleed)
                 }
             }
             .overlay {
                 if band {
-                    Color.black.opacity(0.06).padding(.horizontal, -20).allowsHitTesting(false).accessibilityHidden(true)
+                    Color.black.opacity(0.06).padding(.horizontal, -bleed).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
     }
 
     @ViewBuilder private func content(height: Double?, images: Bool) -> some View {
         #if os(iOS)
+        if gaveUp {
+            plainText
+        } else {
+            webView(height: height, images: images)
+        }
+        #else
+        plainText
+        #endif
+    }
+
+    @ViewBuilder private var plainText: some View {
+        if case .text(let text) = message.body {
+            Text(text).inboxFont(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    #if os(iOS)
+    @ViewBuilder private func webView(height: Double?, images: Bool) -> some View {
         ZStack(alignment: .top) {
             MailWebView(document: prepared.document, forcesLight: prepared.forcesLight, remoteImages: images,
                         onHeight: { h in
                             measured = h
                             model.remember(height: h, of: message.id, images: images)
                         },
-                        onLink: { url in Task { await model.linkTapped(url, in: message) } })
+                        onLink: { url in Task { await model.linkTapped(url, in: message) } },
+                        onGiveUp: { gaveUp = true })
                 .frame(height: max(1, height ?? 1))
                 .frame(maxWidth: .infinity)
             if height == nil {
                 LoadingBars(count: 3).allowsHitTesting(false)
             }
         }
-        #else
-        if case .text(let text) = message.body {
-            Text(text).inboxFont(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        }
-        #endif
     }
+    #endif
 }
 
 /// "Images hidden · Show" in a message's header while its remote images are held back
@@ -101,6 +119,8 @@ struct MailWebView: UIViewRepresentable {
     /// The document's height in points once laid out; nil while it's measured again.
     let onHeight: (Double?) -> Void
     let onLink: (URL) -> Void
+    /// The page's process died more often than `Coordinator.maxReloads`: show the text instead.
+    var onGiveUp: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -227,7 +247,8 @@ struct MailWebView: UIViewRepresentable {
         }
 
         private func report(_ view: WKWebView) {
-            let h = Double(view.scrollView.contentSize.height.rounded(.up))
+            let raw = Double(view.scrollView.contentSize.height.rounded(.up))
+            let h = settled ? max(raw, 24) : raw
             guard h > 1, abs(h - reported) > 0.5 else { return }
             reported = h
             parent.onHeight(h)
@@ -247,11 +268,10 @@ struct MailWebView: UIViewRepresentable {
             if Double(view.scrollView.contentSize.height) > reported + 0.5 { report(view) }
         }
 
-        /// The column's width changed after layout: measure again from the top.
+        /// The column's width changed after layout: measure again while keeping the previous height.
         func widthChanged(_ view: WKWebView) {
             guard laidOutWidth > 0, abs(view.bounds.width - laidOutWidth) > 1, let document = loaded else { return }
             loaded = nil
-            parent.onHeight(nil)
             load(document, images: parent.remoteImages, in: view)
         }
 
@@ -261,6 +281,32 @@ struct MailWebView: UIViewRepresentable {
             guard navigation == self.navigation else { return }
             settle(webView)
         }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            guard navigation == self.navigation else { return }
+            finish(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            guard navigation == self.navigation else { return }
+            finish(webView)
+        }
+
+        /// The page's process died (memory pressure, a WebKit fault): loaded again, twice at most;
+        /// after that the message shows as text rather than reloading for ever.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            terminations += 1
+            guard terminations <= Self.maxReloads else {
+                parent.onGiveUp()
+                return
+            }
+            guard let document = loaded else { return }
+            loaded = nil
+            load(document, images: parent.remoteImages, in: webView)
+        }
+
+        static let maxReloads = 2
+        var terminations = 0
 
         /// Only the document itself loads (about:blank, from the string). A tapped link is
         /// handed to the reader, which asks before opening it; everything else is refused.

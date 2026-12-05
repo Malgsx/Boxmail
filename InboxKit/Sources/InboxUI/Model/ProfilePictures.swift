@@ -12,7 +12,8 @@ public final class ProfilePictures {
     public static let shared = ProfilePictures()
     public static let title = "Profile pictures"
 
-    private var images: [AccountID: Image] = [:]
+    private var version = 0
+    @ObservationIgnored private var images: [AccountID: Image] = [:]
     @ObservationIgnored private var missing: Set<AccountID> = []
     @ObservationIgnored private let folder: URL
 
@@ -28,6 +29,7 @@ public final class ProfilePictures {
 
     /// The account's picture, if one was chosen.
     public func image(for account: AccountID) -> Image? {
+        _ = version
         if let known = images[account] { return known }
         guard !missing.contains(account) else { return nil }
         guard let data = try? Data(contentsOf: file(account)), let cg = Self.decode(data, side: 256) else {
@@ -48,6 +50,7 @@ public final class ProfilePictures {
         guard (try? jpeg.write(to: file(account), options: .atomic)) != nil else { return false }
         missing.remove(account)
         images[account] = Image(decorative: cg, scale: 1)
+        version &+= 1
         return true
     }
 
@@ -55,6 +58,7 @@ public final class ProfilePictures {
         try? FileManager.default.removeItem(at: file(account))
         images[account] = nil
         missing.insert(account)
+        version &+= 1
     }
 
     static func decode(_ data: Data, side: Int) -> CGImage? {

@@ -12,6 +12,7 @@ struct SettingsSheet: View {
     private let confirmingForget = State(initialValue: false)
     private let working = State(initialValue: false)
     private let accounts = State(initialValue: [Account]())
+    private let accountsLoadFailed = State(initialValue: false)
     private let renaming = State<Account?>(initialValue: nil)
     private let newName = State(initialValue: "")
     private let renameProblem = State<String?>(initialValue: nil)
@@ -61,6 +62,10 @@ struct SettingsSheet: View {
                     } footer: {
                         Text(renameProblem.wrappedValue ?? "Tap an account to change its name.")
                     }
+                } else if accountsLoadFailed.wrappedValue && (session.phase == .mail || session.phase == .demo) {
+                    Section("Accounts") {
+                        Text("Couldn't load accounts from your Mac.").foregroundStyle(.secondary)
+                    }
                 }
                 NotificationsSection(accounts: accounts.wrappedValue)
                 Section("This iPhone") {
@@ -77,7 +82,11 @@ struct SettingsSheet: View {
                     }
                     let senders = accounts.wrappedValue.filter { $0.canSend && !$0.synthetic }
                     if senders.count > 1 {
-                        Picker(DefaultSender.title, selection: defaultSender.projectedValue) {
+                        let validSelection = Binding<String>(
+                            get: { senders.contains(where: { $0.id.rawValue == defaultSender.wrappedValue }) ? defaultSender.wrappedValue : "" },
+                            set: { defaultSender.wrappedValue = $0 }
+                        )
+                        Picker(DefaultSender.title, selection: validSelection) {
                             Text(DefaultSender.ask).tag("")
                             ForEach(senders) { account in
                                 Text(account.address.isEmpty ? account.name : account.address).tag(account.id.rawValue)
@@ -137,7 +146,14 @@ struct SettingsSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task { accounts.wrappedValue = await session.accounts() }
+            .task {
+                do {
+                    accounts.wrappedValue = try await session.service.directory().accounts
+                    accountsLoadFailed.wrappedValue = false
+                } catch {
+                    accountsLoadFailed.wrappedValue = true
+                }
+            }
             .alert("Account name", isPresented: Binding(get: { renaming.wrappedValue != nil }, set: { if !$0 { renaming.wrappedValue = nil } })) {
                 TextField("Name", text: newName.projectedValue)
                 Button("Cancel", role: .cancel) { renaming.wrappedValue = nil }
@@ -166,8 +182,10 @@ struct SettingsSheet: View {
             }
             .confirmationDialog("Forget \(macName) on this iPhone?", isPresented: confirmingForget.projectedValue, titleVisibility: .visible) {
                 Button("Forget this Mac", role: .destructive) {
+                    working.wrappedValue = true
                     Task {
                         await session.forgetThisMac()
+                        working.wrappedValue = false
                         dismiss()
                     }
                 }

@@ -111,6 +111,7 @@ private struct AccountNotificationsView: View {
 private struct VIPListView: View {
     private var coordinator: NotificationCoordinator { NotificationCoordinator.shared }
     private let newAddress = State(initialValue: "")
+    private let note = State<String?>(initialValue: nil)
 
     var body: some View {
         Form {
@@ -125,7 +126,7 @@ private struct VIPListView: View {
                         .disabled(!PushPreferences.looksLikeAddress(PushPreferences.normalized(newAddress.wrappedValue)))
                 }
             } footer: {
-                Text("Mail from these senders always alerts, unless notifications or their account are off. In a conversation, More › Notify Me About This Sender adds its sender.")
+                Text(note.wrappedValue ?? "Mail from these senders always alerts, unless notifications or their account are off. In a conversation, More › Notify Me About This Sender adds its sender.")
             }
             if !coordinator.prefs.vip.isEmpty {
                 Section("VIPs") {
@@ -144,8 +145,18 @@ private struct VIPListView: View {
     }
 
     private func add() {
-        let address = newAddress.wrappedValue
+        let address = PushPreferences.normalized(newAddress.wrappedValue)
+        if coordinator.prefs.isVIP(address) {
+            note.wrappedValue = "That sender is already in your VIP list."
+            return
+        }
+        let before = coordinator.prefs.vip.count
         coordinator.update { $0.addVIP(address) }
+        if coordinator.prefs.vip.count == before {
+            note.wrappedValue = "The VIP list is full."
+            return
+        }
+        note.wrappedValue = nil
         newAddress.wrappedValue = ""
     }
 }

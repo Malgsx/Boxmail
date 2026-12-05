@@ -9,7 +9,9 @@ final class HTMLMailTests: XCTestCase {
     @MainActor
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-BoxMailDemo"]
+        // The formatted reader: the classic style (in the default thread style a short HTML
+        // message is a bubble of its text, with the formatted one a tap away).
+        app.launchArguments = ["-BoxMailDemo", "-BoxMail.threadStyle", "NO"]
         app.launch()
         XCTAssertTrue(app.staticTexts["All inboxes"].waitForExistence(timeout: 10), "did not land in All inboxes")
         return app

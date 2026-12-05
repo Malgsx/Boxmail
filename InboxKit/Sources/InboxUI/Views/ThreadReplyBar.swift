@@ -11,7 +11,6 @@ struct ThreadReplyBar: View {
     let forward: () -> Void
     @Environment(\.palette) private var palette
     @State private var text = ""
-    @State private var sending = false
     @FocusState private var focused: Bool
 
     private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -35,14 +34,12 @@ struct ThreadReplyBar: View {
                         // thread); if they couldn't go, they come back.
                         let typed = text
                         text = ""
-                        sending = true
                         Task {
                             if await send(typed) {
                                 focused = false
                             } else if text.isEmpty {
                                 text = typed
                             }
-                            sending = false
                         }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")

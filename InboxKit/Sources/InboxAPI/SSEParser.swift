@@ -9,6 +9,7 @@ import Foundation
 /// incomplete event at the end of the stream is dropped, as the SSE spec says.
 public struct SSEParser: Sendable {
     private var line = Data()
+    private var lineOverflow = false
     private var dataLines: [String] = []
     private var hasData = false
     private var lastWasCR = false
@@ -34,14 +35,22 @@ public struct SSEParser: Sendable {
                 lastWasCR = true
                 endLine(into: &events)
             default:
-                if line.count < maxLine { line.append(byte) }
+                if line.count < maxLine {
+                    line.append(byte)
+                } else {
+                    lineOverflow = true
+                }
             }
         }
         return events
     }
 
     private mutating func endLine(into events: inout [String]) {
-        defer { line.removeAll(keepingCapacity: true) }
+        defer {
+            line.removeAll(keepingCapacity: true)
+            lineOverflow = false
+        }
+        if lineOverflow { return }
         if line.isEmpty {
             if hasData { events.append(dataLines.joined(separator: "\n")) }
             dataLines.removeAll()

@@ -73,7 +73,7 @@ final class ReadReceiptTests: XCTestCase {
         }
         XCTAssertTrue(window.contains(toggle.frame) && window.contains(footnote.frame), "the row isn't wholly on screen")
         XCTAssertEqual(toggle.value as? String, "1", "the demo's Mac starts with receipts on")
-        XCTAssertTrue(footnote.label.contains("good hint, not proof"), footnote.label)
+        XCTAssertTrue(footnote.label.contains("an open is a hint"), footnote.label)
         capture("receipts-5-settings", in: app)
         toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
         XCTAssertEqual(toggle.value as? String, "0")

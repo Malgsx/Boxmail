@@ -98,60 +98,85 @@ public enum ReaderHTML {
         var remoteStyles: Bool
     }
 
-    private static let dropWithContent = "script|iframe|object|applet|noscript|template|frameset|audio|video|select|textarea|portal"
-    private static let dropAlone = "meta|base|link|embed|frame|input|param|source|track|keygen|script|iframe|object|applet|portal|bgsound"
+    /// Tags that go, alone (their content, if any, stays).
+    private static let dropAlone: Set<String> = ["meta", "base", "link", "embed", "frame", "input", "param", "source", "track",
+                                                 "keygen", "portal", "bgsound", "plaintext"]
+    private static let linkAttributes = ["href", "action", "formaction", "xlink:href"]
+    private static let droppedAttributeNames: Set<String> = [
+        "srcset", "srcdoc", "ping", "dynsrc", "lowsrc", "formaction", "http-equiv", "autofocus"
+    ]
 
+    struct HTMLAttribute: Sendable, Hashable {
+        var name: String { didSet { key = name.lowercased() } }
+        var value: String?
+        /// The name in lower case (looked up by it).
+        private(set) var key: String
+
+        init(name: String, value: String?) {
+            self.name = name
+            self.value = value
+            self.key = name.lowercased()
+        }
+    }
+
+    /// One pass over the mail (HTMLScan: linear time, at most `HTMLScan.maxBytes`), each tag
+    /// re-made by the rules above.
     static func sanitize(_ source: String, showImages: Bool, inline: [MessageHTML.InlineImage]) -> Cleaned {
-        var s = source.replacingOccurrences(of: "\u{0}", with: "")
-        s = replace("<(" + dropWithContent + ")\\b[\\s\\S]*?</\\1\\s*>", in: s, with: "")
-        s = replace("</?(" + dropAlone + ")\\b[^>]*>", in: s, with: "")
-        s = replace("</form\\s*>", in: s, with: "</div>")
+        var (bytes, clipped) = HTMLScan.bytes(source)
         // The message's own parts: cid: references become the picture itself.
         if !inline.isEmpty {
             var byID: [String: MessageHTML.InlineImage] = [:]
             for image in inline { byID[normalizedCID(image.contentID)] = image }
-            s = replace("cid:([^\"'\\s)>]+)", in: s) { groups in
+            let text = replace("cid:([^\"'\\s)>]+)", in: String(decoding: bytes, as: UTF8.self)) { groups in
                 let id = normalizedCID(groups[1])
                 guard let image = byID[id] ?? byID[normalizedCID(groups[1].removingPercentEncoding ?? groups[1])],
                       isPicture(image.mime) else { return groups[0] }
                 return "data:\(image.mime);base64,\(image.data.base64EncodedString())"
             }
+            bytes = Array(text.utf8)
         }
         var hidden = 0
-        s = replace("<([a-zA-Z][a-zA-Z0-9:-]*)(\\s[^>]*)?>", in: s) { groups in
-            let name = groups[1].lowercased()
-            var attributes = groups[2]
-            if attributes.isEmpty { return name == "form" ? "<div>" : groups[0] }
-            attributes = dropAttributes(attributes)
+        var out = HTMLScan.rewrite(bytes) { tag in
+            let name = tag.lower
+            if dropAlone.contains(name) { return .drop }
+            if tag.closing { return name == "form" ? .replace("</div>") : .keep(tag) }
+            var t = tag
+            if t.attributes.isEmpty { return name == "form" ? .replace("<div>") : .keep(t) }
+            var attrs = dropAttributes(t.attributes)
             if name == "img" {
-                let src = attribute("src", in: attributes) ?? ""
+                let src = attributeValue("src", in: attrs) ?? ""
                 if isRemote(src) {
-                    if isTracker(attributes) { return "" }
+                    if isTracker(attrs) { return .drop }
                     if !showImages || !isHTTPS(src) {
-                        attributes = rename("src", to: "data-inbox-src", in: attributes)
+                        renameAttribute("src", to: "data-inbox-src", in: &attrs)
                         hidden += 1
-                    } else if src.hasPrefix("//") {
-                        attributes = setAttribute("src", "https:" + src, in: attributes)
+                    } else if src.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("//") {
+                        setAttribute("src", "https:" + src.trimmingCharacters(in: .whitespacesAndNewlines), in: &attrs)
                     }
                 } else if !(src.lowercased().hasPrefix("data:image/") || src.isEmpty) {
                     // file:, a cid: part that isn't here, anything else: nothing to load.
-                    attributes = removeAttribute("src", in: attributes)
+                    removeAttribute("src", in: &attrs)
                 }
             }
-            if let background = attribute("background", in: attributes), isRemote(background), !showImages || !isHTTPS(background) {
-                attributes = rename("background", to: "data-inbox-background", in: attributes)
+            if let background = attributeValue("background", in: attrs), isRemote(background), !showImages || !isHTTPS(background) {
+                renameAttribute("background", to: "data-inbox-background", in: &attrs)
                 hidden += 1
             }
-            for key in ["href", "action", "formaction", "xlink:href"] {
-                if let value = attribute(key, in: attributes), !safeLink(value) {
-                    attributes = removeAttribute(key, in: attributes)
+            for key in linkAttributes {
+                if let value = attributeValue(key, in: attrs), !safeLink(value) {
+                    removeAttribute(key, in: &attrs)
                 }
             }
-            if name == "form" { return "<div" + removeAttribute("action", in: attributes) + ">" }
-            return "<" + groups[1] + attributes + ">"
+            if name == "form" {
+                removeAttribute("action", in: &attrs)
+                return .replace("<div" + serializeAttributes(attrs) + ">")
+            }
+            t.attributes = attrs
+            return .keep(t)
         }
-        let remoteStyles = firstMatch("url\\(\\s*['\"]?\\s*(https?:)?//", in: s)
-        return Cleaned(html: s, hidden: hidden, remoteStyles: remoteStyles)
+        let remoteStyles = HTMLScan.hasRemoteURL(out)
+        if clipped { out.append(contentsOf: HTMLScan.clippedNote.utf8) }
+        return Cleaned(html: String(decoding: out, as: UTF8.self), hidden: hidden, remoteStyles: remoteStyles)
     }
 
     static func normalizedCID(_ id: String) -> String {
@@ -178,12 +203,29 @@ public enum ReaderHTML {
     }
 
     /// A tracking pixel: 2 px or less each way (upstream preprocess; a 600 x 1 rule isn't one).
-    static func isTracker(_ attributes: String) -> Bool {
+    static func isTracker(_ attrs: [HTMLAttribute]) -> Bool {
+        func parseDimension(_ raw: String) -> Int? {
+            var t = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if t.hasSuffix("!important") {
+                t = String(t.dropLast("!important".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if t.hasSuffix("px") { t = String(t.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard !t.isEmpty else { return nil }
+            if let n = Int(t) { return n }
+            if let d = Double(t), d.isFinite { return Int(d) }
+            return nil
+        }
         func size(_ key: String) -> Int? {
-            if let v = attribute(key, in: attributes), let n = Int(v.trimmingCharacters(in: CharacterSet(charactersIn: " px"))) { return n }
-            let style = (attribute("style", in: attributes) ?? "").lowercased().replacingOccurrences(of: " ", with: "")
-            guard let r = style.range(of: key + ":") else { return nil }
-            return Int(style[r.upperBound...].prefix { $0.isNumber })
+            if let v = attributeValue(key, in: attrs), let n = parseDimension(v) { return n }
+            guard let style = attributeValue("style", in: attrs) else { return nil }
+            for decl in style.split(separator: ";") {
+                guard let colon = decl.firstIndex(of: ":") else { continue }
+                let prop = decl[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if prop == key {
+                    return parseDimension(String(decl[decl.index(after: colon)...]))
+                }
+            }
+            return nil
         }
         guard let w = size("width"), let h = size("height") else { return false }
         return w <= 2 && h <= 2
@@ -200,34 +242,61 @@ public enum ReaderHTML {
 
     // MARK: Attributes
 
-    private static let attributeDrops = "on[a-z]+|srcset|srcdoc|ping|dynsrc|lowsrc|formaction|http-equiv|autofocus"
-
-    static func dropAttributes(_ attributes: String) -> String {
-        replace("\\s(" + attributeDrops + ")\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]*)", in: attributes, with: "")
+    /// The attributes of a tag's inside (what follows its name), read as HTMLScan reads a tag:
+    /// unquoted values end at a space or '>', never at '/'.
+    static func parseAttributes(_ raw: String) -> [HTMLAttribute] {
+        let bytes = Array(("x " + raw + ">").utf8)
+        return HTMLScan.readTag(bytes, from: 0, closing: false)?.0.attributes ?? []
     }
 
-    static func attribute(_ key: String, in attributes: String) -> String? {
-        let pattern = "(?:^|\\s)" + NSRegularExpression.escapedPattern(for: key) + "\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let m = re.firstMatch(in: attributes, range: NSRange(attributes.startIndex..., in: attributes)) else { return nil }
-        for g in 2...4 {
-            if let r = Range(m.range(at: g), in: attributes) { return String(attributes[r]) }
+    static func serializeAttributes(_ attrs: [HTMLAttribute]) -> String {
+        var out = ""
+        for attr in attrs {
+            if let value = attr.value {
+                let escaped = value.replacingOccurrences(of: "\"", with: "&quot;")
+                out += " \(attr.name)=\"\(escaped)\""
+            } else {
+                out += " \(attr.name)"
+            }
         }
-        return nil
+        return out
     }
 
-    static func rename(_ key: String, to newKey: String, in attributes: String) -> String {
-        replace("(^|\\s)" + NSRegularExpression.escapedPattern(for: key) + "(\\s*=)", in: attributes, with: "$1" + newKey + "$2")
+    static func dropAttributes(_ attrs: [HTMLAttribute]) -> [HTMLAttribute] {
+        attrs.filter { attr in
+            let lower = attr.key
+            if droppedAttributeNames.contains(lower) { return false }
+            if lower.hasPrefix("on") && lower.count > 2 && lower.dropFirst(2).allSatisfy({ $0.isASCII && $0.isLetter }) {
+                return false
+            }
+            return true
+        }
     }
 
-    static func removeAttribute(_ key: String, in attributes: String) -> String {
-        replace("(^|\\s)" + NSRegularExpression.escapedPattern(for: key) + "\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]*)", in: attributes, with: "$1")
+    static func attributeValue(_ key: String, in attrs: [HTMLAttribute]) -> String? {
+        let target = key.lowercased()
+        return attrs.first { $0.key == target }?.value
     }
 
-    static func setAttribute(_ key: String, _ value: String, in attributes: String) -> String {
-        let escaped = value.replacingOccurrences(of: "\"", with: "&quot;")
-        return replace("(^|\\s)" + NSRegularExpression.escapedPattern(for: key) + "\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]*)",
-                       in: attributes, with: "$1" + NSRegularExpression.escapedTemplate(for: key + "=\"" + escaped + "\""))
+    static func renameAttribute(_ key: String, to newKey: String, in attrs: inout [HTMLAttribute]) {
+        let target = key.lowercased()
+        for i in attrs.indices where attrs[i].key == target {
+            attrs[i].name = newKey
+        }
+    }
+
+    static func removeAttribute(_ key: String, in attrs: inout [HTMLAttribute]) {
+        let target = key.lowercased()
+        attrs.removeAll { $0.key == target }
+    }
+
+    static func setAttribute(_ key: String, _ value: String, in attrs: inout [HTMLAttribute]) {
+        let target = key.lowercased()
+        for i in attrs.indices where attrs[i].key == target {
+            attrs[i].value = value
+            return
+        }
+        attrs.append(HTMLAttribute(name: key, value: value))
     }
 
     // MARK: Regular expressions
@@ -368,18 +437,46 @@ public struct MailLink: Sendable, Hashable {
     }
 
     /// The words of the link in 'html' that goes to 'url', if one does (for the mismatch check).
+    /// If multiple anchors share the same destination, prefer one whose words name a different site.
     public static func words(for url: URL, in html: String) -> String? {
-        let target = url.absoluteString
-        var found: String?
-        _ = ReaderHTML.replace("<a\\b([^>]*)>([\\s\\S]*?)</a\\s*>", in: html) { groups in
-            guard found == nil, let href = ReaderHTML.attribute("href", in: groups[1]) else { return "" }
+        let target = canonicalURL(url)
+        let targetHost = (url.host ?? "").lowercased()
+        let targetDomain = Self.registrable(targetHost)
+        var firstMatch: String?
+        var mismatched: String?
+        for anchor in HTMLScan.anchors(html) {
+            guard mismatched == nil else { break }
+            guard let href = anchor.href else { continue }
             let decoded = HTMLText.decodeEntities(href).trimmingCharacters(in: .whitespacesAndNewlines)
-            if decoded == target || URL(string: decoded)?.absoluteString == target
-                || decoded.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed.union(.urlQueryAllowed)) == target {
-                found = HTMLText.oneLine(HTMLText.plain(fromHTML: groups[2]))
+            // Only an href naming the same host can be the same link (a cheap look before parsing).
+            if !targetHost.isEmpty, decoded.utf8.allSatisfy({ $0 < 0x80 && $0 != 0x25 }),
+               decoded.range(of: targetHost, options: .caseInsensitive) == nil { continue }
+            let matches = decoded == url.absoluteString
+                || URL(string: decoded).map({ canonicalURL($0) == target }) == true
+                || decoded.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed.union(.urlQueryAllowed))
+                    .flatMap(URL.init(string:)).map({ canonicalURL($0) == target }) == true
+            if matches {
+                let text = HTMLText.oneLine(HTMLText.plain(fromHTML: anchor.inner))
+                if firstMatch == nil { firstMatch = text }
+                if let named = Self.namedHost(text) {
+                    let namedDomain = Self.registrable(named.split(separator: "@").last.map(String.init) ?? named)
+                    if namedDomain != targetDomain { mismatched = text }
+                }
             }
-            return ""
         }
-        return found
+        return mismatched ?? firstMatch
+    }
+
+    private static func canonicalURL(_ url: URL) -> String {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString
+        }
+        comps.scheme = comps.scheme?.lowercased()
+        comps.host = comps.host?.lowercased()
+        if (comps.scheme == "https" && comps.port == 443) || (comps.scheme == "http" && comps.port == 80) {
+            comps.port = nil
+        }
+        if comps.path == "/" { comps.path = "" }
+        return comps.string ?? url.absoluteString
     }
 }

@@ -7,6 +7,7 @@ final class NotificationSettingsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    @MainActor
     func testTheNotificationsSectionRendersInTheDemo() {
         let app = XCUIApplication()
         app.launchArguments = ["-BoxMailDemo"]

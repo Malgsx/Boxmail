@@ -249,6 +249,11 @@ final class FakeMac: HTTPTransport, @unchecked Sendable {
     /// Sends hello and ready on each new stream.
     var greets = true
     var macName = "Studio Mac"
+    /// Requests to anything but the command endpoint and the mesh ("DELETE /api/…"), in order.
+    private var _other: [String] = []
+    var other: [String] { lock.withLock { _other } }
+    /// How long those take to answer (a Mac that's gone: long).
+    var otherDelay: Duration = .zero
 
     init(_ handler: @escaping Handler) { self.handler = handler }
 
@@ -274,6 +279,12 @@ final class FakeMac: HTTPTransport, @unchecked Sendable {
             lock.withLock { _sent.append(Sent(path: path, name: nil, command: nil, bearer: bearer)) }
             let body = #"{"self":"s_0011223344556677","servers":[{"id":"s_0011223344556677","name":"\#(macName)"}]}"#
             return (Data(body.utf8), HTTPResponseHead(status: 200))
+        }
+        if path != "/api/command" {
+            let method = request.httpMethod ?? "GET"
+            lock.withLock { _other.append("\(method) \(path)") }
+            if otherDelay > .zero { try await Task.sleep(for: otherDelay) }
+            if method == "DELETE" { return (Data(), HTTPResponseHead(status: 204)) }
         }
         guard path == "/api/command", let data = request.httpBody, let body = try? JSONValue.parse(data),
               let (name, command) = Self.name(of: body) else {
@@ -388,8 +399,12 @@ let testServerID = "s_0011223344556677"
 actor FakeAuthHTTP: AuthHTTPClient {
     private(set) var paths: [String] = []
     var revokeStatus = 204
+    /// Whether the key challenge works (a Mac that still knows this device) or answers 401 (one
+    /// that doesn't).
+    var challengeWorks = false
 
     func setRevokeStatus(_ s: Int) { revokeStatus = s }
+    func setChallengeWorks(_ works: Bool) { challengeWorks = works }
 
     private func session(_ id: String, token: String) -> AuthHTTPResponse {
         let expires = UInt64(Date().timeIntervalSince1970) + 3_600
@@ -412,8 +427,15 @@ actor FakeAuthHTTP: AuthHTTPClient {
             let point = try unwrap(Base64URL.decode(fields["key"] ?? ""))
             return session(try DeviceIdentity.id(for: point), token: "claimed")
         case ("POST", "/auth/key/challenge"):
-            // A Mac that no longer knows this device.
-            return AuthHTTPResponse(status: 401)
+            guard challengeWorks else {
+                // A Mac that no longer knows this device.
+                return AuthHTTPResponse(status: 401)
+            }
+            let nonce = Base64URL.encode(Data(repeating: 7, count: 32))
+            return AuthHTTPResponse(status: 200, body: Data(#"{"server":"\#(testServerID)","expires_in":30,"nonce":"\#(nonce)"}"#.utf8))
+        case ("POST", "/auth/key/session"):
+            let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            return session(fields["device"] ?? "", token: "renewed")
         case ("DELETE", _):
             return AuthHTTPResponse(status: revokeStatus)
         default:

@@ -39,7 +39,16 @@ LINK=$("$CTL" --profile "$P" pair 2>/dev/null | grep -Eo 'https?://[^ ]+/auth/co
 say "pairing link: ${LINK%/*}/<code redacted, ${#LINK##*/} chars>"
 
 # The watcher: the service's own counts, five times a second, each change with its time.
-( last=""; while :; do now=$(inbox 2>/dev/null); [[ -n "$now" && "$now" != "$last" ]] && { print -r -- "service $(date +%s.%N | cut -c1-14): $now" >> "$LOG.watch"; last="$now"; }; sleep 0.2; done ) &
+W=""
+T=""
+cleanup() {
+  [[ -n "$W" ]] && kill "$W" 2>/dev/null || true
+  [[ -n "$T" ]] && rm -rf "$T" || true
+  rm -f "$LOG.watch"
+}
+trap cleanup EXIT INT TERM
+
+( last=""; while :; do now=$(inbox 2>/dev/null); [[ -n "$now" && "$now" != "$last" ]] && { ts=$(python3 -c 'import time; print(f"{time.time():.3f}")'); print -r -- "service $ts: $now" >> "$LOG.watch"; last="$now"; }; sleep 0.2; done ) &
 W=$!
 rm -rf "$R/.live.xcresult"
 (cd "$R/App" && xcodegen generate >/dev/null && TEST_RUNNER_BOXMAIL_PAIRING_LINK="$LINK" xcodebuild test -project BoxMail.xcodeproj -scheme BoxMail \

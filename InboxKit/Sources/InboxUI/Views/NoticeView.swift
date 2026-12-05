@@ -5,19 +5,23 @@ import SwiftUI
 struct NoticeHost: View {
     let center: NoticeCenter
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let shown = center.current {
-            NoticeView(shown: shown) { Task { await center.undoCurrent() } }
-                .id(shown.id)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
-                .padding(.top, 8)
-                // The list ends above the notice: the page's own colour down to the screen's
-                // foot, so no row shows beside or under it.
-                .frame(maxWidth: .infinity)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+        ZStack {
+            if let shown = center.current {
+                NoticeView(shown: shown) { Task { await center.undoCurrent() } }
+                    .id(shown.id)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                    .padding(.top, 8)
+                    // The list ends above the notice: the page's own colour down to the screen's
+                    // foot, so no row shows beside or under it.
+                    .frame(maxWidth: .infinity)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(Motion.place(reduceMotion), value: center.current?.id)
     }
 }
 
@@ -85,22 +89,37 @@ struct NoticeView: View {
     }
 }
 
-/// The 2 pt bar under Undo, emptying over the notice's time. With Reduce Motion it steps once a
-/// second instead of gliding.
+/// The 2 pt bar under Undo, emptying over the notice's time: one linear glide, or with Reduce
+/// Motion the remaining fraction shown once a second without animating.
 struct CountdownBar: View {
     let shown: NoticeQueue.Shown
     let reduceMotion: Bool
     @Environment(\.palette) private var palette
+    @State private var fraction: CGFloat = 1
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30, paused: false)) { context in
-            GeometryReader { geo in
-                Capsule()
-                    .fill(palette.faint)
-                    .frame(width: geo.size.width * shown.remaining(at: context.date), height: 2)
+        if reduceMotion {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                bar(CGFloat(shown.remaining(at: context.date)))
             }
-            .frame(height: 2)
+            .accessibilityHidden(true)
+        } else {
+            bar(fraction)
+                .onAppear {
+                    let now = Date()
+                    fraction = CGFloat(shown.remaining(at: now))
+                    let remaining = max(0, shown.endsAt.timeIntervalSince(now))
+                    guard remaining > 0 else { fraction = 0; return }
+                    withAnimation(.linear(duration: remaining)) { fraction = 0 }
+                }
+                .accessibilityHidden(true)
         }
-        .accessibilityHidden(true)
+    }
+
+    private func bar(_ value: CGFloat) -> some View {
+        Capsule()
+            .fill(palette.faint)
+            .frame(height: 2)
+            .scaleEffect(x: max(0, min(1, value)), y: 1, anchor: .leading)
     }
 }

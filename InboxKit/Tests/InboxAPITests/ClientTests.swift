@@ -246,6 +246,22 @@ import Testing
         #expect(stub.recorded.count == 4)
     }
 
+    @Test func repeatedBadFramesAskForOneRefresh() async throws {
+        var frames = helloReady
+        for _ in 0..<20 { frames += Data("data: {\"type\":\"notice\",\"notice\":17}\n\n".utf8) }
+        frames += Data("data: not json\n\n".utf8)
+        frames += Data("data: {\"type\":\"brand_new\",\"x\":1}\n\n".utf8)
+        let stub = StubTransport([.stream(200, [frames]), .stream(401, [])])
+        var got: [ServiceEvent] = []
+        do {
+            for try await event in client(stub).events(policy: fast) { got.append(event) }
+        } catch {}
+        let refreshes = got.filter { if case .refreshRequired = $0 { return true } else { return false } }
+        #expect(refreshes == [.refreshRequired(missed: 1)], "21 unreadable frames made \(refreshes.count) refreshes")
+        #expect(got.contains { if case .unknown(type: "brand_new", _) = $0 { return true } else { return false } },
+                "a type this client doesn't know is passed on, not refreshed for")
+    }
+
     @Test func helloWithAnotherProtocolEndsTheStream() async throws {
         let stub = StubTransport([.stream(200, [Data("data: {\"type\":\"hello\",\"protocol\":2,\"version\":\"v\",\"local\":false,\"account_count\":0}\n\n")])])
         var count = 0

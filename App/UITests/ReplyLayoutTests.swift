@@ -7,9 +7,9 @@ final class ReplyLayoutTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-BoxMailDemo"]
+        app.launchArguments = ["-BoxMailDemo"] + extraArguments
         app.launch()
         XCTAssertTrue(app.staticTexts["All inboxes"].waitForExistence(timeout: 10), "did not land in All inboxes")
         return app
@@ -32,19 +32,34 @@ final class ReplyLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func hasFocus(_ e: XCUIElement) -> Bool {
-        (e.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
-    }
-
-    @MainActor
     private func waitFocus(_ e: XCUIElement, _ seconds: TimeInterval) -> Bool {
         let p = NSPredicate(format: "hasKeyboardFocus == true")
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: seconds) == .completed
     }
 
+    /// The default style, the conversation as a thread: oldest first, the newest last and on
+    /// screen, the reply line under it.
+    @MainActor
+    func testTheDefaultThreadEndsWithTheNewestAboveTheReplyLine() {
+        let app = launch()
+        openPip(app)
+        let newest = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Perfect. The party starts at 4")).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 5), "the newest message isn't shown")
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Me,")).firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 5), "the person's own reply isn't a bubble")
+        XCTAssertLessThan(mine.frame.minY, newest.frame.minY, "the thread isn't oldest first")
+        XCTAssertTrue(newest.isHittable, "the thread didn't open at its newest message")
+        let field = app.textFields["thread-reply-text"].exists ? app.textFields["thread-reply-text"] : app.textViews["thread-reply-text"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "no reply line")
+        XCTAssertLessThan(newest.frame.minY, field.frame.minY, "the reply line isn't under the newest message")
+        sleep(1)
+        shot(app, "reply-0-default-thread")
+    }
+
+    /// The classic style (Settings › Conversations as threads off): newest on top.
     @MainActor
     func testNewestMessageIsFirstAndTheViewStartsAtTheTop() {
-        let app = launch()
+        let app = launch(extraArguments: ["-BoxMail.threadStyle", "NO"])
         openPip(app)
         let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Perfect. The party starts at 4")).firstMatch
         XCTAssertTrue(newest.waitForExistence(timeout: 5), "the newest message isn't open")
@@ -60,9 +75,10 @@ final class ReplyLayoutTests: XCTestCase {
         shot(app, "reply-1-newest-on-top")
     }
 
+    /// The composer's reply (the classic style's Reply button; the thread style replies in place).
     @MainActor
     func testReplyStartsEmptyAndFocusedAboveTheQuote() {
-        let app = launch()
+        let app = launch(extraArguments: ["-BoxMail.threadStyle", "NO"])
         openPip(app)
         let reply = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reply to")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 5))

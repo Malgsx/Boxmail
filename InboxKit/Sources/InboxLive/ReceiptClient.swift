@@ -52,7 +52,7 @@ public actor ReceiptClient: ReceiptSource {
         let (data, head): (Data, HTTPResponseHead)
         do {
             (data, head) = try await transport.data(for: r)
-        } catch is AuthError {
+        } catch let error as AuthError where Admission.lost(error) {
             throw ReceiptError.unauthorized
         }
         switch head.status {

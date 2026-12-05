@@ -4,16 +4,19 @@ import SwiftUI
 ///
 ///     InboxRootView(service: DemoMailService())
 public struct InboxRootView: View {
-    // Stored as State<…> rather than with the attribute: on SDKs where @State is a macro, this
-    // builds without Xcode's macro plugins too. SwiftUI finds it by type either way.
-    private let modelState: State<InboxModel>
-    private var model: InboxModel { modelState.wrappedValue }
-    private let askState: State<AskModel?>
+    // Models are created lazily in `.task` so parent re-renders never construct throwaway models
+    // or read Ask history from disk.
+    @State private var model: InboxModel?
+    @State private var ask: AskModel?
+    private let service: any MailService
     private let scanner: any CodeScanner
     private let onPairingLink: @MainActor (String) async -> String?
     private let onOpenSettings: @MainActor () -> Void
     private let opener: MailOpener?
     private let onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)?
+    private let asker: (any MacAsker)?
+    private let askHistory: AskHistoryStore?
+    private let receipts: (any ReceiptSource)?
 
     /// - Parameters:
     ///   - service: the Mac's mail, or `DemoMailService`.
@@ -35,25 +38,15 @@ public struct InboxRootView: View {
                 asker: (any MacAsker)? = nil,
                 askHistory: AskHistoryStore? = nil,
                 receipts: (any ReceiptSource)? = nil) {
-        let model = InboxModel(service: service)
-        model.receiptSource = receipts
-        modelState = State(initialValue: model)
-        askState = State(initialValue: Self.askModel(asker, history: askHistory, for: model))
+        self.service = service
         self.scanner = scanner
         self.onPairingLink = onPairingLink
         self.onOpenSettings = onOpenSettings
         self.opener = opener
         self.onHandOffLink = onHandOffLink
-    }
-
-    init(model: InboxModel, asker: (any MacAsker)? = nil) {
-        modelState = State(initialValue: model)
-        askState = State(initialValue: Self.askModel(asker, history: nil, for: model))
-        scanner = PlaceholderCodeScanner()
-        onPairingLink = { _ in nil }
-        onOpenSettings = {}
-        opener = nil
-        onHandOffLink = nil
+        self.asker = asker
+        self.askHistory = askHistory
+        self.receipts = receipts
     }
 
     /// The ask box's model: when the Mac has done (or given up on) a request, the list reloads,
@@ -75,20 +68,34 @@ public struct InboxRootView: View {
 
     public var body: some View {
         Group {
-            if model.connection.status == .notPaired {
-                ConnectScreen(scanner: scanner) { link in
-                    let problem = await onPairingLink(link)
-                    if problem == nil { await model.start() }
-                    return problem
+            if let model {
+                if model.connection.status == .notPaired {
+                    ConnectScreen(scanner: scanner) { link in
+                        let problem = await onPairingLink(link)
+                        if problem == nil { await model.start() }
+                        return problem
+                    }
+                } else {
+                    MailboxView(model: model, onSettings: onOpenSettings, onHandOffLink: onHandOffLink, ask: ask)
                 }
             } else {
-                MailboxView(model: model, onSettings: onOpenSettings, onHandOffLink: onHandOffLink, ask: askState.wrappedValue)
+                Color.clear
             }
         }
         .inboxTheme()
         .task {
-            opener?.attach(model)
-            await model.start()
+            let active: InboxModel
+            if let existing = model {
+                active = existing
+            } else {
+                let created = InboxModel(service: service)
+                created.receiptSource = receipts
+                model = created
+                ask = Self.askModel(asker, history: askHistory, for: created)
+                active = created
+            }
+            opener?.attach(active)
+            await active.start()
         }
     }
 }
@@ -133,15 +140,13 @@ struct MailboxView: View {
         .animation(Motion.place(reduceMotion), value: model.conversation?.id)
         .animation(Motion.fade(reduceMotion), value: model.searching)
         .animation(Motion.drawer(reduceMotion), value: model.drawerOpen)
-        .sheet(isPresented: Binding(
-            get: { model.compose != nil },
-            set: { shown in
-                if !shown, let compose = model.compose { Task { await compose.putAway() } }
+        .sheet(item: Binding<ComposeModel?>(
+            get: { model.compose },
+            set: { next in
+                if next == nil, let compose = model.compose { Task { await compose.putAway() } }
             }
-        )) {
-            if let compose = model.compose {
-                ComposeSheet(model: compose).inboxTheme()
-            }
+        )) { compose in
+            ComposeSheet(model: compose).inboxTheme()
         }
     }
 }

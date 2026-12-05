@@ -113,6 +113,32 @@ import Testing
         let html = #"<p><a href="https://click.mailrelay.example/r/8812?dest=account&amp;x=1">northwind.example/account</a></p>"#
         let url = try #require(URL(string: "https://click.mailrelay.example/r/8812?dest=account&x=1"))
         #expect(MailLink.words(for: url, in: html) == "northwind.example/account")
+        // Canonical host casing and trailing slash still match, and a benign decoy anchor does not hide a spoofed one.
+        let decoy = #"<a href="https://EVIL.TEST">Click</a> <a href="https://evil.test/">bank.example</a>"#
+        let target = try #require(URL(string: "https://evil.test/"))
+        #expect(MailLink.words(for: target, in: decoy) == "bank.example")
+    }
+
+    @Test func sanitizerHandlesQuotedAnglesSlashSeparatorsAndTrackerStyles() {
+        let tricky = """
+        <img alt="Next >" src="https://img.example/arrow.png">
+        <img/src="https://img.example/slash.png"/onerror="alert(1)">
+        <img src="https://img.example/tight.png"onerror="alert(2)">
+        <img alt="x src=data:image/png;base64,AA==" src="https://img.example/decoy.png">
+        <img src="https://img.example/real.png" style="border-width:0;line-height:0">
+        <img src="https://t.example/hidden-pixel.gif" style="max-width:600px;width:1px;height:1px">
+        """
+        let p = ReaderHTML.prepare(MessageHTML(source: tricky), showImages: false, dark: false)
+        let d = p.document.lowercased()
+        #expect(!d.contains("onerror"))
+        #expect(!d.contains(" src=\"https://"))
+        #expect(d.contains("data-inbox-src=\"https://img.example/arrow.png\""))
+        #expect(d.contains("data-inbox-src=\"https://img.example/slash.png\""))
+        #expect(d.contains("data-inbox-src=\"https://img.example/tight.png\""))
+        #expect(d.contains("data-inbox-src=\"https://img.example/decoy.png\""))
+        #expect(d.contains("data-inbox-src=\"https://img.example/real.png\""))
+        #expect(!d.contains("hidden-pixel.gif"))
+        #expect(p.hiddenImages == 5)
     }
 
     @Test func mailtoFillsANewMessage() throws {

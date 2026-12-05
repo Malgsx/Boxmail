@@ -102,6 +102,7 @@ struct BoxMailApp: App {
     }
 
     static func launch(_ session: AppSession) async {
+        #if DEBUG
         // `-BoxMail.defaultSender ACCOUNT` at launch (the Mac setting it up) is kept as the person's
         // own choice of "New messages from"; they can change it in Settings.
         if let chosen = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[DefaultSender.key] as? String {
@@ -115,7 +116,6 @@ struct BoxMailApp: App {
         if let pins = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[PinnedLabels.key] as? String {
             PinnedLabels.set(pins.split(separator: ",").map(String.init))
         }
-        #if DEBUG
         // UI tests: -BoxMailDemo [scenario], -BoxMailPairingLink <url>, -BoxMailEphemeral
         // (or BOXMAIL_DEMO, BOXMAIL_PAIRING_LINK, BOXMAIL_EPHEMERAL). See LaunchOptions.
         let options = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments,

@@ -178,3 +178,74 @@ private func testDrawerOrder() -> DrawerOrder {
     await session.forgetThisMac()
     #expect(order.saved(.accounts).isEmpty)
 }
+
+// MARK: Leaving and being turned away
+
+@MainActor
+@Test func forgettingTheMacTakesThePushRegistrationAwayFirst() async throws {
+    let mac = FakeMac { name, command, _ in standard(name, command) }
+    let stores = AuthStores.inMemory()
+    let session = makeSession(stores: stores, mac: mac)
+    await session.restore()
+    #expect(await session.pair(link: loopbackLink) == nil)
+    await session.forgetThisMac()
+    #expect(mac.other.contains { $0.hasPrefix("DELETE ") }, "the Mac goes on notifying a phone that forgot it")
+    #expect(!session.hasSavedSession)
+}
+
+@MainActor
+@Test func aMacThatDoesntAnswerHoldsForgettingAMomentAtMost() async throws {
+    let mac = FakeMac { name, command, _ in standard(name, command) }
+    let session = makeSession(mac: mac)
+    await session.restore()
+    #expect(await session.pair(link: loopbackLink) == nil)
+    mac.otherDelay = .seconds(30)
+    session.unregisterTimeout = .milliseconds(150)
+    let clock = ContinuousClock()
+    let start = clock.now
+    await session.forgetThisMac()
+    #expect(clock.now - start < .seconds(2))
+    #expect(mac.other.contains { $0.hasPrefix("DELETE ") })
+    #expect(session.phase == .connect && !session.hasSavedSession)
+}
+
+@MainActor
+@Test func aRefusalThatIsntFinalKeepsThePairing() async throws {
+    // The key renews, but the Mac still answers 401: this iPhone goes to Connect, its pairing kept
+    // (the next launch carries on without a new scan).
+    let mac = FakeMac { _, _, _ in .status(401) }
+    mac.streamStatus = { _, _ in 401 }
+    let stores = AuthStores.inMemory()
+    let auth = FakeAuthHTTP()
+    await auth.setChallengeWorks(true)
+    let session = makeSession(stores: stores, auth: auth, mac: mac)
+    await session.restore()
+    #expect(await session.pair(link: loopbackLink) == nil)
+    _ = try? await session.service.directory()
+    #expect(await eventuallyOnMain { session.phase == .connect })
+    #expect(session.hasSavedSession, "a 401 that may pass wiped the pairing")
+    #expect(try stores.keys.publicKey() != nil)
+    mac.answer { name, command, _ in standard(name, command) }
+    mac.streamStatus = { _, _ in 200 }
+    let relaunch = makeSession(stores: stores, auth: auth, mac: mac)
+    await relaunch.restore()
+    #expect(relaunch.phase == .mail)
+}
+
+@MainActor
+@Test func aMacThatNoLongerKnowsThisIPhoneWipesItAndTheNextLaunchShowsConnect() async throws {
+    let mac = FakeMac { _, _, _ in .status(401) }
+    mac.streamStatus = { _, _ in 401 }
+    let stores = AuthStores.inMemory()
+    let auth = FakeAuthHTTP()   // the challenge answers 401: this device is unknown there
+    let session = makeSession(stores: stores, auth: auth, mac: mac)
+    await session.restore()
+    #expect(await session.pair(link: loopbackLink) == nil)
+    _ = try? await session.service.directory()
+    #expect(await eventuallyOnMain { session.phase == .connect })
+    #expect(session.notice == LiveMap.pairAgain)
+    #expect(!session.hasSavedSession)
+    let relaunch = makeSession(stores: stores, auth: auth, mac: mac)
+    await relaunch.restore()
+    #expect(relaunch.phase == .connect)
+}

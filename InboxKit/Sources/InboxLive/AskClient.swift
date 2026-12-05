@@ -37,7 +37,7 @@ public actor AskClient: MacAsker {
     private func exchange(_ r: URLRequest) async throws -> (Data, HTTPResponseHead) {
         do {
             return try await transport.data(for: r)
-        } catch is AuthError {
+        } catch let error as AuthError where Admission.lost(error) {
             throw AskError.unauthorized
         }
     }

@@ -10,10 +10,6 @@ public enum Signature {
         (defaults.string(forKey: key(account)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public static func set(_ text: String, for account: AccountID, _ defaults: UserDefaults = .standard) {
-        defaults.set(text, forKey: key(account))
-    }
-
     /// The body a draft starts with: room to write, a blank line, the signature.
     public static func starting(_ body: String, signature: String) -> String {
         guard !signature.isEmpty, !body.hasSuffix(signature) else { return body }

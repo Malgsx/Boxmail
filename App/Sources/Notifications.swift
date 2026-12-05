@@ -25,6 +25,12 @@ final class NotificationCoordinator: NSObject {
 
     @ObservationIgnored private weak var session: AppSession?
     @ObservationIgnored private var token: Data?
+    @ObservationIgnored private var registrationFailed = false
+    @ObservationIgnored private var fetchedPrefsForGeneration: Int?
+    /// The session (by generation) whose registration the Mac has confirmed taken away: not asked
+    /// again on each return to the foreground while notifications stay off. A failed attempt
+    /// leaves it unset, so the next one tries again.
+    @ObservationIgnored private var unregisteredFor: Int?
     @ObservationIgnored private var restoring: Task<Void, Never>?
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var syncing: Task<String?, Never>?
@@ -76,12 +82,24 @@ final class NotificationCoordinator: NSObject {
         guard let session else { return }
         switch session.phase {
         case .mail:
-            if on { UIApplication.shared.registerForRemoteNotifications() }
-            if defaults.data(forKey: Self.prefsKey) == nil, let push = session.push, let kept = try? await push.preferences() {
-                // Paired again (or installed again): what the Mac kept.
-                setPrefs(kept)
+            if defaults.data(forKey: Self.prefsKey) == nil,
+               fetchedPrefsForGeneration != session.generation,
+               let push = session.push {
+                fetchedPrefsForGeneration = session.generation
+                if let kept = try? await push.preferences() {
+                    // Paired again (or installed again): what the Mac kept.
+                    setPrefs(kept)
+                }
+            }
+            if on {
+                UIApplication.shared.registerForRemoteNotifications()
+            } else if unregisteredFor != session.generation {
+                // Either notifications are off in settings or iOS permission was revoked:
+                // make sure any prior Mac registration is removed (once; a failed one again).
+                sync()
             }
         case .connect:
+            fetchedPrefsForGeneration = nil
             await clearDelivered()
         case .demo, .starting:
             break
@@ -110,7 +128,16 @@ final class NotificationCoordinator: NSObject {
     /// iOS gave this iPhone's token (every launch; it may change).
     func didRegister(token: Data) {
         self.token = token
+        registrationFailed = false
         sync()
+    }
+
+    func didFailToRegister(error: any Error) {
+        token = nil
+        registrationFailed = true
+        if on {
+            problem = "This iPhone couldn't register for push notifications."
+        }
     }
 
     // MARK: Choices
@@ -157,14 +184,22 @@ final class NotificationCoordinator: NSObject {
     private func syncNow() async {
         guard let session, session.phase == .mail, let push = session.push else { return }
         do {
-            if on, token != nil {
+            if on {
+                guard token != nil else {
+                    if registrationFailed {
+                        problem = "This iPhone couldn't register for push notifications."
+                    }
+                    return
+                }
                 let kept = try await push.preferences()
                 guard session.push === push, on, let token else { return }
                 var outgoing = prefs
                 if let kept { outgoing.replaceHandoffs(with: kept) }
                 try await push.register(token: token, environment: .thisBuild, topic: Self.topic, prefs: outgoing)
-            } else if !prefs.enabled {
+                unregisteredFor = nil
+            } else {
                 try await push.unregister()
+                if session.push === push { unregisteredFor = session.generation }
             }
             problem = nil
         } catch PushClientError.unsupported {
@@ -329,6 +364,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
-        // A simulator, or no aps-environment entitlement (a build signed without it): nothing to send to.
+        NotificationCoordinator.shared.didFailToRegister(error: error)
     }
 }

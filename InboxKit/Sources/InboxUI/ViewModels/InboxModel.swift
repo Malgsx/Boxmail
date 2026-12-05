@@ -18,7 +18,9 @@ public final class InboxModel {
     @ObservationIgnored public var receiptSource: (any ReceiptSource)?
     @ObservationIgnored var receiptInterval: Duration = .seconds(5)
     @ObservationIgnored var receiptBackoff: Duration = .seconds(15)
-    public private(set) var clock: MailClock
+    public private(set) var clock: MailClock {
+        didSet { sectionsCache = nil }
+    }
     @ObservationIgnored private let clockSource: @MainActor () -> MailClock
     @ObservationIgnored private let preferredSender: @MainActor () -> AccountID?
     @ObservationIgnored private let signature: @MainActor (AccountID) -> String
@@ -28,7 +30,19 @@ public final class InboxModel {
     public private(set) var place: Place = .allInboxes
     public private(set) var tab: ListTab? = .important
     public private(set) var tabInfos: [TabInfo] = []
-    public private(set) var rows: [ListRow] = []
+    public private(set) var rows: [ListRow] = [] {
+        didSet { sectionsCache = nil }
+    }
+    /// The list's day sections, built when first read after the rows or the clock change (not on
+    /// every change: a bulk update touches the rows many times).
+    public var sections: [ListSection] {
+        let rows = self.rows, clock = self.clock   // read here, so views follow both
+        if let cached = sectionsCache { return cached }
+        let built = ListRules.sections(rows, clock: clock)
+        sectionsCache = built
+        return built
+    }
+    @ObservationIgnored private var sectionsCache: [ListSection]?
     public private(set) var nextCursor: PageCursor?
     public private(set) var listState: LoadState = .loading
     public private(set) var loadingMore = false
@@ -55,6 +69,8 @@ public final class InboxModel {
     @ObservationIgnored private var listGeneration = 0
     @ObservationIgnored private var settledGeneration = 0
     @ObservationIgnored private var discarded: [DraftID: Draft] = [:]
+    /// Drafts put away whose save failed, kept as they were for the notice's Undo.
+    @ObservationIgnored private var unsaved: [DraftID: ComposeModel] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
     public init(service: any MailService, pageSize: Int = 25,
@@ -72,6 +88,12 @@ public final class InboxModel {
         self.clock = clock()
         self.notices = NoticeCenter(now: now)
         notices.perform = { [weak self] undo in await self?.perform(undo) }
+    }
+
+    deinit {
+        listening?.cancel()
+        minuteTicker?.cancel()
+        searchTask?.cancel()
     }
 
     // MARK: Start
@@ -184,8 +206,13 @@ public final class InboxModel {
             listState = .loaded
         } catch {
             guard generation == listGeneration else { await newerReloadSettled(generation); return }
-            if !keepingCount { rows = [] }
-            listState = .failed(Self.sentence(error))
+            if keepingCount && !rows.isEmpty {
+                listState = .loaded
+                notices.post(Notice(Self.sentence(error), origin: .external))
+            } else {
+                if !keepingCount { rows = [] }
+                listState = .failed(Self.sentence(error))
+            }
         }
         settledGeneration = generation
     }
@@ -302,6 +329,7 @@ public final class InboxModel {
             arriving[destination, default: 0] += counts ? shown.filter(\.unread).count : 0
         } else {
             guard !shown.isEmpty else { return }
+            arriving.removeAll()
             f = MoveFlight(id: UUID(), rows: shown, frames: rowFrames, destination: destination,
                            countsIncludeThem: counts)
             arriving[destination] = counts ? shown.filter(\.unread).count : 0
@@ -353,8 +381,6 @@ public final class InboxModel {
         return AskContext(screen: .list, title: placeName, account: account, tab: tabName,
                           selected: selection != nil, items: chosen.filter { $0.draftID == nil }.map(AskContext.Item.init))
     }
-
-    public var sections: [ListSection] { ListRules.sections(rows, clock: clock) }
 
     public var displayTabs: [TabDisplay] {
         ListRules.tabs(tabInfos, current: tab ?? .important, firstDownload: directory?.firstDownload ?? false)
@@ -556,14 +582,17 @@ public final class InboxModel {
         }
     }
 
-    public func setStarred(_ id: ConversationID, starred: Bool) async {
-        guard !isReadOnly(id) else { refuseReadOnly(); return }
+    @discardableResult
+    public func setStarred(_ id: ConversationID, starred: Bool) async -> Bool {
+        guard !isReadOnly(id) else { refuseReadOnly(); return false }
         updateRow(id) { $0.starred = starred }
         do {
             try await service.setStarred(id, starred: starred)
+            return true
         } catch {
             updateRow(id) { $0.starred = !starred }
             notices.post(Notice(Self.sentence(error), origin: .external))
+            return false
         }
     }
 
@@ -605,12 +634,24 @@ public final class InboxModel {
         let index = rows.firstIndex { $0.id == id }
         let removed = index.map { rows[$0] }
         if let index { rows.remove(at: index) }
+        let searchIndex = searchResults?.firstIndex { $0.id == id }
+        let removedSearch = searchIndex.flatMap { searchResults?[$0] }
+        if let searchIndex { searchResults?.remove(at: searchIndex) }
         if conversation?.id == id { conversation = nil }
         do {
             let token = try await act()
-            notices.post(Notice(text, subject: subject, undo: .action(token)))
+            if token != .noChange {
+                notices.post(Notice(text, subject: subject, undo: .action(token)))
+            }
         } catch {
-            if let removed, let index { rows.insert(removed, at: min(index, rows.count)) }
+            if let removed, let index, !rows.contains(where: { $0.id == removed.id }) {
+                rows.insert(removed, at: min(index, rows.count))
+            }
+            if let removedSearch, let searchIndex, var results = searchResults,
+               !results.contains(where: { $0.id == removedSearch.id }) {
+                results.insert(removedSearch, at: min(searchIndex, results.count))
+                searchResults = results
+            }
             notices.post(Notice(Self.sentence(error), origin: .own))
         }
     }
@@ -647,6 +688,9 @@ public final class InboxModel {
         case .discardedDraft(let id):
             guard let draft = discarded.removeValue(forKey: id) else { return }
             _ = try? await service.saveDraft(draft)
+        case .unsavedDraft(let id):
+            guard let model = unsaved.removeValue(forKey: id), compose == nil else { return }
+            presentCompose(model)
         }
     }
 
@@ -659,7 +703,12 @@ public final class InboxModel {
     }
 
     /// "Send from": asked before a new message when more than one account can send.
-    public var choosingSender = false
+    public var choosingSender = false {
+        didSet {
+            if !choosingSender && oldValue && !startingFromSender { mailtoFill = nil }
+        }
+    }
+    @ObservationIgnored private var startingFromSender = false
 
     /// A new message. With two or more accounts that can send, it starts from the default the
     /// person set (`DefaultSender`), else they say which first (`choosingSender`, then
@@ -679,7 +728,9 @@ public final class InboxModel {
 
     /// A new message from the account the person chose.
     public func newMessage(from account: AccountID) async {
+        startingFromSender = true
         choosingSender = false
+        startingFromSender = false
         await startDraft(.newFrom(account))
     }
 
@@ -714,9 +765,9 @@ public final class InboxModel {
             fresh.subject = old.subject
             fresh.body = Signature.replacing(old.body, old: signature(old.accountID), new: signature(account))
             fresh.quoted = old.quoted
-            let hadSaved = model.hasSaved
+            fresh.askReceipt = old.askReceipt
             model.replaceDraft(with: fresh)
-            if hadSaved { try? await service.discardDraft(old.id) }
+            try? await service.discardDraft(old.id)
         } catch {
             model.failed(Self.sentence(error))
         }
@@ -787,10 +838,13 @@ public final class InboxModel {
         guard !words.isEmpty else { return false }
         // On screen at once, marked as going; the round trips that make and send the draft follow.
         let pending = conversation?.id == id ? conversation?.addOutgoing(words, from: nil) : nil
+        var createdDraftID: DraftID?
         do {
             var draft = try await service.newDraft(.reply(id))
+            createdDraftID = draft.id
             guard !draft.to.isEmpty else {
                 if let pending { conversation?.removeOutgoing(pending) }
+                try? await service.discardDraft(draft.id)
                 notices.post(Notice("There's no one to reply to here."))
                 return false
             }
@@ -800,6 +854,7 @@ public final class InboxModel {
             notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold))
             return true
         } catch {
+            if let createdDraftID { try? await service.discardDraft(createdDraftID) }
             if let pending { conversation?.removeOutgoing(pending) }
             notices.post(Notice(Self.sentence(error)))
             return false
@@ -810,18 +865,25 @@ public final class InboxModel {
     public func putAway(_ model: ComposeModel) async {
         guard compose === model else { return }
         model.commitTyped()
-        dismissCompose()
-        let untouched = model.draft.to.isEmpty && model.draft.attachments.isEmpty
+        let untouched = model.draft.to.isEmpty && model.draft.cc.isEmpty && model.draft.bcc.isEmpty
+            && model.draft.subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && model.draft.attachments.isEmpty
             && Signature.isOnly(model.draft.body, signature: signature(model.draft.accountID))
+        // The sheet goes at once (a swipe down must never spring back); the save follows.
+        dismissCompose()
         if model.draft.isEmpty || untouched {
-            if model.hasSaved { try? await service.discardDraft(model.draft.id) }
+            try? await service.discardDraft(model.draft.id)
             return
         }
         do {
             _ = try await service.saveDraft(model.draft)
             notices.post(Notice(Words.draftSaved, duration: .draftSaved))
         } catch {
-            notices.post(Notice(Self.sentence(error)))
+            // Not lost: Undo opens it again as it was, the reason shown in it.
+            model.failed(Self.sentence(error))
+            if unsaved.count >= 10 { unsaved.removeAll() }
+            unsaved[model.draft.id] = model
+            notices.post(Notice(Self.sentence(error), undo: .unsavedDraft(model.draft.id)))
         }
     }
 
@@ -830,6 +892,7 @@ public final class InboxModel {
         guard compose === model else { return }
         model.commitTyped()
         dismissCompose()
+        if discarded.count >= 10 { discarded.removeAll() }
         discarded[model.draft.id] = model.draft
         try? await service.discardDraft(model.draft.id)
         notices.post(Notice("Discarded draft", undo: .discardedDraft(model.draft.id)))
@@ -867,10 +930,17 @@ public final class InboxModel {
         searchTask = Task { [weak self] in
             if debounce > .zero { try? await Task.sleep(for: debounce) }
             guard !Task.isCancelled, let self else { return }
-            let found = (try? await self.service.search(query, limit: 50)) ?? []
-            guard !Task.isCancelled, self.searchQuery == query else { return }
-            self.searchResults = found
-            self.reconcileSelection(with: found)
+            do {
+                let found = try await self.service.search(query, limit: 50)
+                guard !Task.isCancelled, self.searchQuery == query else { return }
+                self.searchResults = found
+                self.reconcileSelection(with: found)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.searchQuery == query else { return }
+                self.notices.post(Notice(Self.sentence(error), origin: .external))
+            }
         }
     }
 

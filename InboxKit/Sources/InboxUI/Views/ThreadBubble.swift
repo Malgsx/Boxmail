@@ -15,18 +15,20 @@ struct ThreadBubble: View {
     @AppStorage(LinkPreviews.key) private var previews = LinkPreviews.defaultValue
     @Environment(\.palette) private var palette
 
-    private var text: String {
-        if case .text(let t) = message.body { return ThreadStyle.own(t) }
-        return ""
-    }
-
-    private var cuts: Bool {
-        if case .text(let t) = message.body { return ThreadStyle.cuts(t) }
-        return false
-    }
-
     var body: some View {
         let mine = message.isMe
+        let rawText: String = {
+            if case .text(let t) = message.body { return t }
+            return ""
+        }()
+        let parsed = ThreadStyle.parts(rawText)
+        let ownText: String = {
+            if !parsed.body.isEmpty { return ThreadStyle.tidy(parsed.body) }
+            if let sig = parsed.signature { return ThreadStyle.tidy(sig) }
+            return rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ThreadStyle.onlyQuote
+        }()
+        let wholeTrimmed = rawText.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCuts = parsed.body.isEmpty ? (parsed.signature == nil && !wholeTrimmed.isEmpty) : (parsed.body != wholeTrimmed)
         VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
             if showsName && !mine {
                 Text(message.displayName)
@@ -34,10 +36,10 @@ struct ThreadBubble: View {
                     .foregroundStyle(palette.faint)
                     .padding(.horizontal, 12)
             }
-            Text(ThreadStyle.display(text))
+            Text(ThreadStyle.display(ownText))
                 .inboxFont(.body)
-                .foregroundStyle(mine ? Color.white : palette.ink)
-                .tint(mine ? Color.white : palette.accent)
+                .foregroundStyle(mine ? palette.onAccent : palette.ink)
+                .tint(mine ? palette.onAccent : palette.accent)
                 // A link in the words goes the way a card's does (mail addresses write here).
                 .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
                 .textSelection(.enabled)
@@ -46,7 +48,7 @@ struct ThreadBubble: View {
                 .contextMenu {
                     Button(action: showFull) { Label("Show full message", systemImage: "doc.plaintext") }
                 }
-            if cuts {
+            if hasCuts {
                 // The signature or the quoted reply was left out: the whole message is a tap away.
                 Button(action: showFull) {
                     Image(systemName: "ellipsis")
@@ -55,6 +57,7 @@ struct ThreadBubble: View {
                         .padding(.horizontal, 10)
                         .frame(minWidth: 44, minHeight: 28)
                         .background(palette.fill, in: Capsule())
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -62,7 +65,8 @@ struct ThreadBubble: View {
             }
             if previews, case .text(let whole) = message.body {
                 ForEach(LinkPreviews.links(in: whole), id: \.self) { url in
-                    LinkCard(url: url, open: { openLink(url) }, handOff: onHandOffLink.map { send in
+                    // The person's own "Link previews" switch (on by default) governs both: off, no cards.
+                    LinkCard(url: url, open: { openLink(url) }, allowsAutoFetch: true, handOff: onHandOffLink.map { send in
                         let action: @MainActor (String?) async -> Void = { title in
                             await send(LinkHandoffRequest(url: url, title: title, from: message.fromAddress, subject: subject))
                         }
@@ -80,7 +84,7 @@ struct ThreadBubble: View {
         }
         .bubbleRow(mine: mine)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(mine ? "Me" : message.displayName), \(clock.fullDate(message.date)): \(text)")
+        .accessibilityLabel("\(mine ? "Me" : message.displayName), \(clock.fullDate(message.date)): \(ownText)")
     }
 }
 

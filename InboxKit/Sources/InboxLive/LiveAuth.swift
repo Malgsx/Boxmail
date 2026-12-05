@@ -48,8 +48,7 @@ enum Admission {
             return lost(inner)
         case let auth as AuthError:
             switch auth {
-            case .unknownOrRemovedDevice, .signedOutEverywhere, .notSignedIn, .invalidSignature, .noUsableEndpoint,
-                 .secureStorageFailure, .unsupportedProtocol:
+            case .unknownOrRemovedDevice, .signedOutEverywhere, .notSignedIn, .invalidSignature:
                 return true
             default:
                 return false

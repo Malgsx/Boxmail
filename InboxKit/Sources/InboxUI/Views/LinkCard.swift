@@ -5,17 +5,27 @@ import UIKit
 #endif
 
 /// A web link as a card under a message, as Messages shows one: the page's picture, its title
-/// and the site. A tap opens it. The card asks the site for these as it comes on screen; until
-/// they're here (or if the site gives none) it shows the site's name alone.
+/// and the site. A tap opens it. With the person's "Link previews" switch on (the default) the
+/// card asks the site for these as it comes on screen, https links only, never one with
+/// credentials, an odd port, an address for a host or mixed alphabets (`LinkPreviews.opensDirectly`),
+/// with a 12 s limit; anything else only when asked ("Load preview"). Until they're here (or if
+/// the site gives none) it shows the site's name alone.
 struct LinkCard: View {
     let url: URL
     let open: () -> Void
+    var allowsAutoFetch: Bool = false
     var handOff: (@MainActor (String?) async -> Void)? = nil
     @Environment(\.palette) private var palette
     @State private var facts: LinkFacts?
 
-    private var host: String { (url.host ?? url.absoluteString).replacingOccurrences(of: "www.", with: "") }
+    private var host: String {
+        let raw = url.host ?? url.absoluteString
+        return raw.lowercased().hasPrefix("www.") ? String(raw.dropFirst(4)) : raw
+    }
     private var canHandOff: Bool { handOff != nil && LinkPreviews.opensDirectly(url) }
+    private var canFetchPreview: Bool { LinkPreviews.opensDirectly(url) }
+    /// Fetched without asking: https alone.
+    private var fetchesItself: Bool { allowsAutoFetch && canFetchPreview && url.scheme?.lowercased() == "https" }
 
     var body: some View {
         Button(action: open) {
@@ -50,11 +60,21 @@ struct LinkCard: View {
         .accessibilityIdentifier("link-card")
         .contextMenu { actions }
         .accessibilityActions { actions }
-        .task(id: url) { facts = await LinkFacts.load(url) }
+        .task(id: url) {
+            guard fetchesItself else { return }
+            facts = await LinkFacts.load(url)
+        }
     }
 
     @ViewBuilder private var actions: some View {
         Button(action: open) { Label("Open", systemImage: "safari") }
+        if facts == nil && !fetchesItself && canFetchPreview {
+            Button {
+                Task { facts = await LinkFacts.load(url) }
+            } label: {
+                Label("Load preview", systemImage: "photo")
+            }
+        }
         if canHandOff, let handOff {
             Button {
                 let title = facts?.title
@@ -74,6 +94,7 @@ struct LinkFacts: Sendable {
     @MainActor private static var known: [URL: LinkFacts] = [:]
 
     @MainActor static func load(_ url: URL) async -> LinkFacts? {
+        guard LinkPreviews.opensDirectly(url) else { return nil }
         if let facts = known[url] { return facts }
         #if canImport(LinkPresentation) && canImport(UIKit)
         let provider = LPMetadataProvider()

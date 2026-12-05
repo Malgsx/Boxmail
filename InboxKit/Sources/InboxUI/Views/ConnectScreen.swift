@@ -55,7 +55,7 @@ public struct ConnectScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                     .frame(maxWidth: .infinity)
                     .padding(.top, 26)
-                    .accessibilityElement()
+                    .accessibilityElement(children: .contain)
                     .accessibilityLabel("Camera, for the code on your Mac")
                 VStack(alignment: .leading, spacing: 0) {
                     step(1, Words.connectStep1)

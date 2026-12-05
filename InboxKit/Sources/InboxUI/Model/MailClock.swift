@@ -52,19 +52,50 @@ public struct MailClock: Sendable {
         }
     }
 
+    private static let formatterCache = FormatterCache()
+
+    private final class FormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var formatters: [String: DateFormatter] = [:]
+        private var templates: [String: String] = [:]
+
+        func render(pattern: String, date: Date, locale: Locale, timeZone: TimeZone, calendar: Calendar) -> String {
+            let key = "\(locale.identifier)|\(timeZone.identifier)|\(pattern)"
+            return lock.withLock {
+                if let cached = formatters[key] {
+                    return cached.string(from: date)
+                }
+                let f = DateFormatter()
+                f.locale = locale
+                f.timeZone = timeZone
+                f.calendar = calendar
+                f.dateFormat = pattern
+                f.amSymbol = "AM"
+                f.pmSymbol = "PM"
+                if formatters.count > 64 { formatters.removeAll() }
+                formatters[key] = f
+                return f.string(from: date)
+            }
+        }
+
+        func template(_ t: String, locale: Locale) -> String {
+            let key = "\(locale.identifier)|\(t)"
+            return lock.withLock {
+                if let cached = templates[key] { return cached }
+                let resolved = DateFormatter.dateFormat(fromTemplate: t, options: 0, locale: locale) ?? t
+                if templates.count > 64 { templates.removeAll() }
+                templates[key] = resolved
+                return resolved
+            }
+        }
+    }
+
     private func render(_ pattern: String, _ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = english
-        f.timeZone = timeZone
-        f.calendar = calendar
-        f.dateFormat = pattern
-        f.amSymbol = "AM"
-        f.pmSymbol = "PM"
-        return f.string(from: date)
+        Self.formatterCache.render(pattern: pattern, date: date, locale: english, timeZone: timeZone, calendar: calendar)
     }
 
     private func template(_ t: String) -> String {
-        DateFormatter.dateFormat(fromTemplate: t, options: 0, locale: english) ?? t
+        Self.formatterCache.template(t, locale: english)
     }
 
     /// Days from `date`'s calendar day to today's (positive in the past).
@@ -137,6 +168,6 @@ public struct MailClock: Sendable {
         return monthHeading(date)
     }
 
-    /// Whether two instants fall on one calendar day here.
+    /// Whether `date` falls on today's calendar day here.
     public func isToday(_ date: Date) -> Bool { daysAgo(date) == 0 }
 }

@@ -46,7 +46,10 @@ public enum ThreadStyle {
         var signed: [String]?
         for (i, raw) in lines.enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix(">") { break }
+            if line.hasPrefix(">") {
+                if kept.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { break }
+                continue
+            }
             if line.hasPrefix("-----Original Message-----") || line.hasPrefix("---------- Forwarded message") { break }
             if line.hasPrefix("On "), attribution(lines, from: i) { break }
             // The signature ("--" on a line of its own, RFC 3676) and all under it.

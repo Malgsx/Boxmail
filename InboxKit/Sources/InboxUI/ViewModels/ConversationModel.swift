@@ -28,6 +28,13 @@ public final class ConversationModel {
     @ObservationIgnored private var htmlHeights: [String: Double] = [:]
     /// Cleaned documents, made once per message, appearance and Show.
     @ObservationIgnored private var preparedHTML: [String: ReaderHTML.Prepared] = [:]
+    /// Documents being made away from the main actor (a long message), by the same key.
+    @ObservationIgnored private var preparing: Set<String> = []
+    /// Moves on when one of those is ready, so the screen asks again.
+    private var preparedVersion = 0
+    /// HTML at least this long is cleaned away from the main actor (the screen shows a
+    /// placeholder meanwhile); shorter is quicker done at once.
+    nonisolated static let backgroundPrepareBytes = 64 * 1024
     /// What was unread when it opened: "New" and what shows in full stay put while it's read.
     @ObservationIgnored private var unreadAtOpen: Set<MessageID>?
     @ObservationIgnored let service: any MailService
@@ -45,6 +52,10 @@ public final class ConversationModel {
     @ObservationIgnored private(set) var receiptFailures = 0
     @ObservationIgnored private var lastReceiptAttempt: ContinuousClock.Instant?
     @ObservationIgnored private let clock = ContinuousClock()
+    /// Each read is numbered; an answer only lands when no later read's answer has (an older
+    /// answer never replaces a newer one, but a read overtaken while still out isn't dropped).
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var appliedGeneration = 0
 
     init(id: ConversationID, service: any MailService, parent: InboxModel?,
          receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(5), receiptBackoff: Duration = .seconds(15),
@@ -136,7 +147,8 @@ public final class ConversationModel {
         repeat {
             receiptsAgain = false
             let asked = id
-            if let list = try? await receiptSource.receipts(for: asked) {
+            do {
+                let list = try await receiptSource.receipts(for: asked)
                 // The conversation was followed elsewhere meanwhile: read again for where it is now.
                 if asked != id {
                     receiptsAgain = true
@@ -146,8 +158,10 @@ public final class ConversationModel {
                 if fresh != receipts { receipts = fresh }
                 receiptFailures = 0
                 ok = true
-            } else {
-                receiptFailures += 1
+            } catch is CancellationError {
+                ok = false
+            } catch {
+                if !Task.isCancelled { receiptFailures += 1 }
                 ok = false
             }
         } while receiptsAgain && !Task.isCancelled
@@ -185,20 +199,27 @@ public final class ConversationModel {
     /// thread), the message it's known by is followed to where it is now, with one more look after
     /// a moment; only then does it say the conversation isn't here. Try again does all of it again.
     public func load() async {
+        loadGeneration += 1
+        let gen = loadGeneration
         if state != .loaded && conversation == nil { state = .loading }
         do {
-            take(try await service.conversation(id))
+            let loaded = try await service.conversation(id)
+            take(loaded, generation: gen)
         } catch let error as MailError where error == .gone {
-            if await followMoved() { return }
-            if conversation == nil { state = .failed(InboxModel.sentence(error)) }
+            if await followMoved(generation: gen) { return }
+            if conversation == nil, gen > appliedGeneration { state = .failed(InboxModel.sentence(error)) }
         } catch {
-            if conversation == nil { state = .failed(InboxModel.sentence(error)) }
+            if conversation == nil, gen > appliedGeneration { state = .failed(InboxModel.sentence(error)) }
         }
     }
 
     /// The conversation as read. An answer for another id (the Mac followed the mail to where it
     /// is now) is adopted: the screen, marking read and the receipts go by that id from here on.
-    private func take(_ c: Conversation) {
+    private func take(_ c: Conversation, generation: Int? = nil) {
+        if let generation {
+            guard generation > appliedGeneration else { return }
+            appliedGeneration = generation
+        }
         if c.id != id { adopt(c.id) }
         if unreadAtOpen == nil { unreadAtOpen = Set(c.messages.filter(\.unread).map(\.id)) }
         conversation = c
@@ -216,23 +237,27 @@ public final class ConversationModel {
 
     /// Finds where the conversation's mail went: by the message it's known by (the newest one
     /// shown, or the notification's), now and once more after `followRetry`. True when found.
-    private func followMoved() async -> Bool {
+    private func followMoved(generation: Int) async -> Bool {
+        // Never the reply bubble shown while sending: it isn't on the Mac.
         guard let message = lookingFor ?? conversation?.messages.last(where: { !$0.id.rawValue.hasPrefix("outgoing:") })?.id,
               let account = conversation?.accountID ?? accountHint else { return false }
         for attempt in 0..<2 {
             if attempt == 1 {
                 try? await Task.sleep(for: followRetry)
                 if Task.isCancelled { return false }
+                if generation < appliedGeneration { return true }
                 // The Mac may have caught up: the same id first, then the search again.
                 if let c = try? await service.conversation(id) {
-                    take(c)
+                    take(c, generation: generation)
                     return true
                 }
             }
             if let moved = try? await service.locate(message: message, account: account, notIn: id), moved != id,
                let c = try? await service.conversation(moved) {
+                // A later read already landed: nothing more to do here.
+                guard generation > appliedGeneration else { return true }
                 adopt(moved)
-                take(c)
+                take(c, generation: generation)
                 return true
             }
         }
@@ -249,13 +274,6 @@ public final class ConversationModel {
     public var openMessages: Set<MessageID> { ConversationRules.openMessages(asOpened, unfolded: unfolded) }
 
     public var firstNewIndex: Int? { ConversationRules.firstNewIndex(asOpened) }
-
-    public var scrollAnchor: MessageID? { ConversationRules.scrollAnchor(asOpened) }
-
-    /// The messages as the reader shows them (newest on top, or oldest first).
-    public func displayed(newestFirst: Bool) -> [Message] {
-        ConversationRules.displayed(conversation?.messages ?? [], newestFirst: newestFirst)
-    }
 
     /// Where "New" goes in that order.
     public func firstNewIndex(newestFirst: Bool) -> Int? { ConversationRules.firstNewIndex(asOpened, newestFirst: newestFirst) }
@@ -283,15 +301,51 @@ public final class ConversationModel {
     }
 
     /// A formatted message's cleaned document (nil when it has no HTML).
+    /// A long message's comes a moment later (made away from the main actor): nil until then,
+    /// while `isPreparing` says so.
     public func prepared(_ message: Message, dark: Bool) -> ReaderHTML.Prepared? {
         guard let html = message.html else { return nil }
+        _ = preparedVersion
         let images = imagesShown(for: message)
-        let key = "\(message.id.rawValue)|\(html.source.utf8.count)|\(images)|\(dark)"
+        let key = preparedKey(message, html: html, images: images, dark: dark)
         if let done = preparedHTML[key] { return done }
-        let made = ReaderHTML.prepare(html, showImages: images, dark: dark)
+        guard html.source.utf8.count >= Self.backgroundPrepareBytes else {
+            let made = ReaderHTML.prepare(html, showImages: images, dark: dark)
+            keep(made, for: key)
+            return made
+        }
+        if !preparing.contains(key) {
+            preparing.insert(key)
+            Task { [weak self] in
+                let made = await Self.prepareAway(html, showImages: images, dark: dark)
+                guard let self else { return }
+                self.preparing.remove(key)
+                self.keep(made, for: key)
+                self.preparedVersion += 1
+            }
+        }
+        return nil
+    }
+
+    /// Whether a long message's document is still being made.
+    public func isPreparing(_ message: Message, dark: Bool) -> Bool {
+        guard let html = message.html else { return false }
+        _ = preparedVersion
+        return preparing.contains(preparedKey(message, html: html, images: imagesShown(for: message), dark: dark))
+    }
+
+    private func preparedKey(_ message: Message, html: MessageHTML, images: Bool, dark: Bool) -> String {
+        "\(message.id.rawValue)|\(html.source.utf8.count)|\(images)|\(dark)"
+    }
+
+    private func keep(_ made: ReaderHTML.Prepared, for key: String) {
         if preparedHTML.count > 64 { preparedHTML.removeAll() }
         preparedHTML[key] = made
-        return made
+    }
+
+    /// Off the main actor (a nonisolated async function runs on the shared pool).
+    nonisolated private static func prepareAway(_ html: MessageHTML, showImages: Bool, dark: Bool) async -> ReaderHTML.Prepared {
+        ReaderHTML.prepare(html, showImages: showImages, dark: dark)
     }
 
     func knownHeight(_ message: MessageID, images: Bool) -> Double? {
@@ -363,9 +417,14 @@ public final class ConversationModel {
 
     public func toggleStar() async {
         guard var c = conversation, !c.readOnly else { return }
+        let before = c.starred
         c.starred.toggle()
         conversation = c
-        await parent?.setStarred(c.id, starred: c.starred)
+        let ok = await parent?.setStarred(c.id, starred: c.starred) ?? true
+        if !ok, var current = conversation, current.id == c.id {
+            current.starred = before
+            conversation = current
+        }
     }
 
     /// Mark as unread and go back to the list, as mail apps do.

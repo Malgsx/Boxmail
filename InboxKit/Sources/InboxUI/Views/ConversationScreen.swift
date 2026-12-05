@@ -119,7 +119,7 @@ struct ConversationScreen: View {
                         .accessibilityAddTraits(.isHeader)
                     meta(c)
                     ForEach(Array(c.messages.enumerated()), id: \.element.id) { index, message in
-                        Group {
+                        VStack(alignment: .leading, spacing: 0) {
                             if ThreadStyle.isBubble(message) && !inFull.contains(message.id) {
                                 ThreadBubble(message: message, clock: inbox.clock,
                                              showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
@@ -213,7 +213,7 @@ struct ConversationScreen: View {
                                 .padding(.top, 20)
                                 .accessibilityLabel("New messages")
                         }
-                        Group {
+                        VStack(alignment: .leading, spacing: 0) {
                             if isOpen {
                                 OpenMessageView(message: message, model: model, clock: inbox.clock,
                                                 canFold: model.unfolded.contains(message.id),
@@ -374,6 +374,11 @@ struct OpenMessageView: View {
             }
             if let formatted {
                 FormattedBody(message: message, prepared: formatted, model: model)
+                    .padding(.top, 16)
+            } else if model.showsFormatted(message), model.isPreparing(message, dark: scheme == .dark) {
+                // A long message being cleaned: a moment's space, not its plain text first.
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 120)
                     .padding(.top, 16)
             } else {
                 bodyView

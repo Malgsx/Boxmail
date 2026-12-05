@@ -10,6 +10,9 @@ actor TimedService: MailService {
     var listDelay: Duration = .zero
     var sendDelay: Duration = .zero
     var sendFails = false
+    var saveDelay: Duration = .zero
+    var saveFails = false
+    private(set) var saveCalls = 0
     /// What `locate` answers, in turn (nil entries: not found); none: the demo's own answer.
     var locateScript: [ConversationID?]?
     private(set) var locateCalls = 0
@@ -66,7 +69,16 @@ actor TimedService: MailService {
     func search(_ query: String, limit: Int) async throws -> [ListRow] { try await inner.search(query, limit: limit) }
     func newDraft(_ kind: DraftKind) async throws -> Draft { try await inner.newDraft(kind) }
     func draft(_ id: DraftID) async throws -> Draft { try await inner.draft(id) }
-    func saveDraft(_ draft: Draft) async throws -> Draft { try await inner.saveDraft(draft) }
+    func saveDraft(_ draft: Draft) async throws -> Draft {
+        saveCalls += 1
+        if saveDelay > .zero { try? await Task.sleep(for: saveDelay) }
+        if saveFails { throw MailError("Your Mac couldn't save it.") }
+        return try await inner.saveDraft(draft)
+    }
+    func setSave(delay: Duration? = nil, fails: Bool? = nil) {
+        if let delay { saveDelay = delay }
+        if let fails { saveFails = fails }
+    }
     func discardDraft(_ id: DraftID) async throws { try await inner.discardDraft(id) }
     func send(_ draft: Draft) async throws -> OutgoingHold {
         if sendDelay > .zero { try? await Task.sleep(for: sendDelay) }
@@ -106,9 +118,12 @@ actor TimedService: MailService {
     @Test func repeatsWhileLoadingFoldIntoOneMore() async throws {
         let service = TimedService(demo())
         let m = await model(service)
-        await service.set(list: .milliseconds(60))
+        await service.set(list: .milliseconds(400))
         let before = await service.listCalls
-        for _ in 0..<6 {
+        m.dispatch(.list)
+        // The first load is out; five more arrive while it is (well inside its 400 ms).
+        for _ in 0..<200 where await service.listCalls == before { try await Task.sleep(for: .milliseconds(1)) }
+        for _ in 0..<5 {
             m.dispatch(.list)
             try await Task.sleep(for: .milliseconds(5))
         }

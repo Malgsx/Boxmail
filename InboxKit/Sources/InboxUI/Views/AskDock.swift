@@ -145,7 +145,7 @@ struct AskDock: View {
         .animation(Motion.place(reduceMotion), value: model.card)
         .animation(Motion.fade(reduceMotion), value: model.draft.isEmpty)
         .onChange(of: model.returned) { _, back in
-            if back != nil, let words = model.takeReturned(), model.draft.isEmpty { model.draft = words }
+            if !model.showingThread, back != nil, let words = model.takeReturned(), model.draft.isEmpty { model.draft = words }
         }
         .onChange(of: focused) { _, now in editing = now }
         .onChange(of: editing) { _, now in if !now { focused = false } }
@@ -248,11 +248,10 @@ struct AskCard: View {
             Image(systemName: glyph)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(palette.faint)
-                .frame(width: 32, height: 32)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(minWidth: 40, minHeight: 44)
         .padding(.vertical, -10)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)

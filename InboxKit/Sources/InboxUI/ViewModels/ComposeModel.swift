@@ -210,8 +210,10 @@ public final class ComposeModel: Identifiable {
             }
         } catch let e as MailError {
             self.error = e.message
+            if !draft.isEmpty { scheduleSave() }
         } catch {
             self.error = "That file couldn't be added. Try again."
+            if !draft.isEmpty { scheduleSave() }
         }
     }
 
@@ -234,6 +236,7 @@ public final class ComposeModel: Identifiable {
     }
 
     public func changeSender(to account: AccountID) async {
+        commitTyped()
         saveTask?.cancel()
         await parent?.changeSender(of: self, to: account)
     }
@@ -262,11 +265,13 @@ public final class ComposeModel: Identifiable {
     }
 
     public func putAway() async {
+        commitTyped()
         saveTask?.cancel()
         await parent?.putAway(self)
     }
 
     public func discard() async {
+        commitTyped()
         saveTask?.cancel()
         await parent?.discard(self)
     }

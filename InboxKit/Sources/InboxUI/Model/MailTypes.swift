@@ -10,8 +10,6 @@ public enum AccountKind: String, Sendable, Hashable, CaseIterable {
     public var displayName: String { self == .google ? "Google" : "IMAP" }
     /// What a sentence calls the account's server: "Gmail", or "the server" (words.rs `server_of`).
     public var serverName: String { self == .google ? "Gmail" : "the server" }
-    /// Gmail has labels; everything else has folders.
-    public var usesFolders: Bool { self != .google }
 }
 
 /// An account that isn't syncing (upstream `Account.trouble`).
@@ -411,7 +409,11 @@ public struct Draft: Identifiable, Sendable, Hashable {
         self.quoted = quoted
     }
 
-    public var isEmpty: Bool { to.isEmpty && cc.isEmpty && bcc.isEmpty && attachments.isEmpty && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public var isEmpty: Bool {
+        to.isEmpty && cc.isEmpty && bcc.isEmpty && attachments.isEmpty
+            && subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// The message's text as it goes: the person's words, a blank line, the quote.
     public var messageText: String { DraftText.join(body: body, quote: quoted) }

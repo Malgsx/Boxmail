@@ -35,7 +35,17 @@ final class LinkCardTests: XCTestCase {
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20), "the card didn't open the browser")
         capture("links-2-card-opened-the-browser", in: safari)
         app.activate()
-        app.buttons["Back"].tap()
+        // Back once the app is in front again (a tap during the switch back can be lost).
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        let gone = NSPredicate(format: "exists == false")
+        if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: back)], timeout: 3) != .completed, back.exists {
+            back.tap()
+        }
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: back)], timeout: 5) == .completed,
+                      "the conversation didn't close")
 
         // A message that is a signature alone: shown tidied, with no card for its profile link.
         open("hi", in: app)

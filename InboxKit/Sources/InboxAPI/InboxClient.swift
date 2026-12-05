@@ -32,6 +32,9 @@ public struct DownloadedAttachment: Sendable, Hashable {
 /// Everything it throws is an `InboxError` (`CancellationError` passes through as itself).
 /// A command's fault arrives as HTTP 200 `{"fault":…}` and is thrown as `InboxError.fault`.
 public final class InboxClient: Sendable {
+    /// How often an unreadable frame may ask for a refresh.
+    static let badFrameRefreshInterval: TimeInterval = 30
+
     /// The service's origin, e.g. `https://<route>.<tunnel-host>` (a path prefix is kept).
     public let baseURL: URL
     private let transport: any HTTPTransport
@@ -136,18 +139,6 @@ public final class InboxClient: Sendable {
     /// Fetches one message's text. `message` must be a message id (`header.id`).
     public func hydrate(_ key: ConversationKey, message: MessageID) async throws {
         try await expect(.hydrate(key, message: message), "Hydrated") { if case .hydrated = $0 { () } else { nil } }
-    }
-
-    /// One message's HTML. nil when it has none. (command.rs says this answers `Body(None)` for
-    /// mail without one, while `Answer::RichBody(Option<HtmlBody>)` exists: both are accepted.)
-    public func richBody(_ key: ConversationKey, message: MessageID) async throws -> HtmlBody? {
-        try await expect(.richBody(key, message: message), "RichBody") {
-            switch $0 {
-            case .richBody(let b): .some(b)
-            case .body(nil): .some(nil)
-            default: nil
-            }
-        }
     }
 
     /// Opens a conversation with its bodies, doing the documented two round trips for a phone:
@@ -277,10 +268,6 @@ public final class InboxClient: Sendable {
         try await submission(.sendDraft(id, revision: revision))
     }
 
-    public func sendLater(_ id: DraftID, revision: Int64, at date: Date) async throws -> Outgoing {
-        try await submission(.sendLater(id, revision: revision, atMs: date.unixMilliseconds))
-    }
-
     /// Takes a held send back into a draft. The service answers `.draft` with the restored draft.
     @discardableResult
     public func undoSend(_ id: SubmissionID) async throws -> Answer {
@@ -391,8 +378,13 @@ public final class InboxClient: Sendable {
         let decoder = WireCoding.decoder()
         var delay = policy.initialDelay
         var connectedBefore = false
+        // A frame of a known type that can't be read means something may have been missed: one
+        // refresh for it, then at most one more each `badFrameRefreshInterval` (a Mac sending
+        // the same bad frame again and again mustn't reload the screens again and again).
+        var lastBadFrameRefresh: Date?
         while !Task.isCancelled {
             var greeted = false
+            var greetedAt: Date?
             do {
                 var request = try await makeRequest("/api/events", accept: "text/event-stream")
                 request.timeoutInterval = policy.idleTimeout
@@ -403,14 +395,21 @@ public final class InboxClient: Sendable {
                         guard head.status == 200 else { throw Self.statusError(head, body: Data()) }
                     case .bytes(let data):
                         for payload in parser.feed(data) {
-                            guard let event = try? decoder.decode(ServiceEvent.self, from: Data(payload.utf8)) else { continue }
+                            guard let event = try? decoder.decode(ServiceEvent.self, from: Data(payload.utf8)) else {
+                                let now = Date()
+                                if lastBadFrameRefresh.map({ now.timeIntervalSince($0) >= Self.badFrameRefreshInterval }) ?? true {
+                                    lastBadFrameRefresh = now
+                                    continuation.yield(.refreshRequired(missed: 1))
+                                }
+                                continue
+                            }
                             switch event {
                             case .hello(let hello):
                                 guard hello.protocol == InboxLimits.protocolVersion else {
                                     throw InboxError.unsupportedProtocol(hello.protocol)
                                 }
                                 greeted = true
-                                delay = policy.initialDelay
+                                greetedAt = Date()
                                 continuation.yield(event)
                             case .ready:
                                 continuation.yield(event)
@@ -430,6 +429,9 @@ public final class InboxClient: Sendable {
                 // A dropped connection, a 503, a timeout: try again.
             }
             if greeted { connectedBefore = true }
+            if let greetedAt, Date().timeIntervalSince(greetedAt) >= 15 {
+                delay = policy.initialDelay
+            }
             if Task.isCancelled { break }
             continuation.yield(.disconnected(retryIn: delay))
             do {

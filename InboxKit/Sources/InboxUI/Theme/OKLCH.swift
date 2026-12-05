@@ -85,9 +85,6 @@ public struct OKLCH: Sendable, Hashable {
         ).map(OKLCH.encode)
     }
 
-    /// The same hue and chroma, lighter or darker by `delta` (style.md's "page + 0.025").
-    public func adding(lightness delta: Double) -> OKLCH { OKLCH(lightness + delta, chroma, hue) }
-
     static func encode(_ x: Double) -> Double {
         let v = abs(x)
         let e = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
