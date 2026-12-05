@@ -411,7 +411,11 @@ public struct Draft: Identifiable, Sendable, Hashable {
         self.quoted = quoted
     }
 
-    public var isEmpty: Bool { to.isEmpty && cc.isEmpty && bcc.isEmpty && attachments.isEmpty && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public var isEmpty: Bool {
+        to.isEmpty && cc.isEmpty && bcc.isEmpty && attachments.isEmpty
+            && subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// The message's text as it goes: the person's words, a blank line, the quote.
     public var messageText: String { DraftText.join(body: body, quote: quoted) }

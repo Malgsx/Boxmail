@@ -45,6 +45,7 @@ public final class ConversationModel {
     @ObservationIgnored private(set) var receiptFailures = 0
     @ObservationIgnored private var lastReceiptAttempt: ContinuousClock.Instant?
     @ObservationIgnored private let clock = ContinuousClock()
+    @ObservationIgnored private var loadGeneration = 0
 
     init(id: ConversationID, service: any MailService, parent: InboxModel?,
          receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(5), receiptBackoff: Duration = .seconds(15),
@@ -136,7 +137,8 @@ public final class ConversationModel {
         repeat {
             receiptsAgain = false
             let asked = id
-            if let list = try? await receiptSource.receipts(for: asked) {
+            do {
+                let list = try await receiptSource.receipts(for: asked)
                 // The conversation was followed elsewhere meanwhile: read again for where it is now.
                 if asked != id {
                     receiptsAgain = true
@@ -146,8 +148,10 @@ public final class ConversationModel {
                 if fresh != receipts { receipts = fresh }
                 receiptFailures = 0
                 ok = true
-            } else {
-                receiptFailures += 1
+            } catch is CancellationError {
+                ok = false
+            } catch {
+                if !Task.isCancelled { receiptFailures += 1 }
                 ok = false
             }
         } while receiptsAgain && !Task.isCancelled
@@ -185,13 +189,20 @@ public final class ConversationModel {
     /// thread), the message it's known by is followed to where it is now, with one more look after
     /// a moment; only then does it say the conversation isn't here. Try again does all of it again.
     public func load() async {
+        loadGeneration += 1
+        let gen = loadGeneration
         if state != .loaded && conversation == nil { state = .loading }
         do {
-            take(try await service.conversation(id))
+            let loaded = try await service.conversation(id)
+            guard gen == loadGeneration else { return }
+            take(loaded)
         } catch let error as MailError where error == .gone {
-            if await followMoved() { return }
+            guard gen == loadGeneration else { return }
+            if await followMoved(generation: gen) { return }
+            guard gen == loadGeneration else { return }
             if conversation == nil { state = .failed(InboxModel.sentence(error)) }
         } catch {
+            guard gen == loadGeneration else { return }
             if conversation == nil { state = .failed(InboxModel.sentence(error)) }
         }
     }
@@ -216,21 +227,23 @@ public final class ConversationModel {
 
     /// Finds where the conversation's mail went: by the message it's known by (the newest one
     /// shown, or the notification's), now and once more after `followRetry`. True when found.
-    private func followMoved() async -> Bool {
-        guard let message = lookingFor ?? conversation?.messages.last(where: { !$0.id.rawValue.hasPrefix("outgoing:") })?.id,
+    private func followMoved(generation: Int) async -> Bool {
+        guard let message = lookingFor ?? conversation?.messages.last?.id,
               let account = conversation?.accountID ?? accountHint else { return false }
         for attempt in 0..<2 {
             if attempt == 1 {
                 try? await Task.sleep(for: followRetry)
-                if Task.isCancelled { return false }
+                if Task.isCancelled || generation != loadGeneration { return false }
                 // The Mac may have caught up: the same id first, then the search again.
                 if let c = try? await service.conversation(id) {
+                    guard generation == loadGeneration else { return false }
                     take(c)
                     return true
                 }
             }
             if let moved = try? await service.locate(message: message, account: account, notIn: id), moved != id,
                let c = try? await service.conversation(moved) {
+                guard generation == loadGeneration else { return false }
                 adopt(moved)
                 take(c)
                 return true
@@ -363,9 +376,14 @@ public final class ConversationModel {
 
     public func toggleStar() async {
         guard var c = conversation, !c.readOnly else { return }
+        let before = c.starred
         c.starred.toggle()
         conversation = c
-        await parent?.setStarred(c.id, starred: c.starred)
+        let ok = await parent?.setStarred(c.id, starred: c.starred) ?? true
+        if !ok, var current = conversation, current.id == c.id {
+            current.starred = before
+            conversation = current
+        }
     }
 
     /// Mark as unread and go back to the list, as mail apps do.

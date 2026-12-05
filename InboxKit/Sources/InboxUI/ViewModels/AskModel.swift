@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-/// The Ask bar's one request at a time: sent to the Mac (with what's on screen), followed once a
-/// second until it's done or failed (or six minutes pass). Every exchange goes into the history the
+/// The Ask bar's one request at a time: sent to the Mac (with what's on screen), followed every
+/// 0.4 s until it's done or failed (or six minutes pass). Every exchange goes into the history the
 /// Ask window shows, kept on this iPhone (`AskHistoryStore`, the last 20).
 ///
 /// The screen runs `follow()` in a task keyed on `followKey`, so following stops when the screen
@@ -173,13 +173,18 @@ public final class AskModel {
         return returned
     }
 
-    /// Looks at the request once a second until it ends, the time runs out, or the task is
+    /// Looks at the request periodically until it ends, the time runs out, or the task is
     /// cancelled (the screen went away).
     public func follow() async {
+        func notifyFinished() async {
+            let done = onFinished
+            let task = Task { @MainActor in await done() }
+            await task.value
+        }
         while let key = followKey, let r = request, r.id == key, !Task.isCancelled {
             if clock.now - r.started >= timeout {
                 finish(r, .failed(r, Words.askNoAnswer))
-                await onFinished()
+                await notifyFinished()
                 return
             }
             do {
@@ -193,22 +198,22 @@ public final class AskModel {
                 case .done:
                     let said = status.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
                     finish(r, .answered(r, said.flatMap { $0.isEmpty ? nil : $0 } ?? Words.askDoneQuietly))
-                    await onFinished()
+                    await notifyFinished()
                     return
                 case .failed:
                     let said = status.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
                     finish(r, .failed(r, said.flatMap { $0.isEmpty ? nil : $0 } ?? Words.askFailed))
-                    await onFinished()
+                    await notifyFinished()
                     return
                 }
             } catch let error as AskError where error != .busy {
                 // The Mac answered and the request is gone (or this iPhone isn't let in): over.
                 guard followKey == r.id else { return }
                 finish(r, .failed(r, Self.sentence(for: error, sending: false)))
-                await onFinished()
+                await notifyFinished()
                 return
             } catch {
-                // Cancelled, or a dropped connection: try again next second (until the timeout).
+                // Cancelled, or a dropped connection: try again on the next poll (until timeout).
                 if Task.isCancelled { return }
             }
             try? await clock.sleep(for: interval)
