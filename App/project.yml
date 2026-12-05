@@ -1,7 +1,6 @@
 # Generate the Xcode project with: xcodegen generate (from this folder).
 name: BoxMail
 options:
-  bundleIdPrefix: com.example  # placeholder: set your own prefix
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -59,7 +58,6 @@ targets:
       # in Edit Scheme › Run › Arguments. The pairing link needs a fresh code from the test Mac.
       commandLineArguments:
         "-BoxMailDemo": false
-        "-BoxMailDemo offline": false
         "-BoxMailEphemeral": false
         "-BoxMailPairingLink http://127.0.0.1:49790/auth/connect/REPLACE_WITH_CODE": false
   BoxMailUITests:

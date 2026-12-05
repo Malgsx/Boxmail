@@ -14,14 +14,15 @@ An unofficial iPhone app for [Crypt](https://github.com/anomalyco/crypt). Box Ma
 
 ## Features
 
-- **Unified and per-account inboxes**: All inboxes, or one account at a time, with Crypt's Important / Other split.
+- **Unified and per-account inboxes**: All inboxes, or one account at a time, with Crypt's Important / Other split and pinned label tabs.
 - **Accounts**: Gmail over IMAP, and custom-domain accounts on [Nightmail](https://nightmail.dev) over IMAP/SMTP, as set up in Crypt on your Mac.
-- **Reading**: conversations, with plain-text and formatted (HTML) mail.
-- **Swipe actions** on every row (mark done, delete, with undo) and a **long-press preview** with quick actions.
-- **Compose** with a **sender picker** (choose which account and address it's from), **reply**, **reply all** and **forward**.
-- **Attachments**: open what you receive; attach files and photos to what you send.
-- **Folders** in a drawer, with **collapsible** folder trees.
-- **Pairing** by scanning the QR code your Mac shows, or opening the pairing link. The phone makes a P-256 **device key** (kept in the Keychain) and uses it to sign in from then on; you can sign a device out from the Mac.
+- **Reading**: thread-style conversations (with optional classic layout), plain-text and sanitized HTML mail, read receipts, and link cards.
+- **Actions**: swipe actions on every row (mark done, delete, with undo), multi-select bulk actions, and a **long-press preview** with quick actions.
+- **Compose**: **sender picker** (with default-sender preference and per-account signatures), **reply**, **reply all**, **forward**, quick thread replies, and **attachments** (files and photos).
+- **Ask**: prompt bar and thread sheet that send natural-language mail requests to your Mac.
+- **Folders**: reorderable drawer with collapsible folder trees and per-account profile pictures.
+- **Notifications**: configurable per-account alerts and VIP senders (requires an external Mac notifier and Apple Push Notifications).
+- **Pairing**: scan the QR code your Mac shows, or paste the pairing link. The phone makes a P-256 **device key** (kept in the Keychain) and uses it to sign in from then on; you can sign a device out from the Mac.
 
 ## How it fits together
 
@@ -38,16 +39,17 @@ The code is a Swift package, `InboxKit/`, plus a small app shell, `App/`:
 | `InboxAuth` | Pairing links, the device's P-256 key, key sessions and the Keychain. |
 | `InboxUI` | The SwiftUI screens and view models, over a `MailService` protocol, plus the demo mail. |
 | `InboxLive` | The real service behind the screens: `InboxAPI` and `InboxAuth` adapted to `InboxUI`'s `MailService`. |
+| `InboxPush` | Push notification preferences, rules, and payload keys shared with a companion Mac notifier. |
 | `LiveCheck` | A command-line run of pairing and the protocol against a real Inbox service on a test profile. |
-| `App/` | The iOS app target (`BoxMailApp`, Settings, the QR scanner) and UI tests. Generated with XcodeGen. |
+| `App/` | The iOS app target (`BoxMailApp`, Settings, Notifications, the QR scanner) and UI tests. Generated with XcodeGen. |
 
-`design/` holds the HTML mockups the screens follow. `scripts/` holds development helpers (see below).
+`scripts/` holds development helpers (see below).
 
 ## Requirements
 
 - A Mac running **Crypt** (https://github.com/anomalyco/crypt) with your accounts set up and **remote access turned on** (or an allowed host), so the phone can reach it. See Crypt's `docs/api.md`.
 - For Nightmail accounts that send, and for the send check with providers that rewrite Message-IDs, a **modified Crypt** is currently needed (see [Status](#status-and-limitations)).
-- **Xcode** 16 or later (Swift 6), iOS 17 or later on the phone.
+- **Xcode 26** or later (Swift 6, iOS 26 SDK for Liquid Glass), deploying to iOS 17 or later on the phone.
 - **XcodeGen** (`brew install xcodegen`).
 
 ## Build and run
@@ -67,13 +69,13 @@ open BoxMail.xcodeproj
 Before running on a device, set your own signing in `App/project.yml` (or in Xcode):
 
 - `PRODUCT_BUNDLE_IDENTIFIER`: replace the placeholder `com.example.boxmail` with your own bundle id.
-- `DEVELOPMENT_TEAM`: your Apple team id (left empty here).
+- `DEVELOPMENT_TEAM`: your Apple team id (left empty here). Note: the `aps-environment` push entitlement requires a paid Apple Developer team; remove it from the entitlements files if building with a free Personal Team.
 
 ### Demo mode (no Mac needed)
 
 A DEBUG build reads these launch arguments (Edit Scheme › Run › Arguments; they're listed there, unticked):
 
-- `-BoxMailDemo`: made-up mail, no Mac and no network. Other scenarios: `-BoxMailDemo offline`, `empty`, `firstSync`, `signInNeeded`, `listFails`, `notPaired`, `twoSenders`.
+- `-BoxMailDemo`: made-up mail, no Mac and no network. Other scenarios: `offline`, `empty`, `firstSync`, `signInNeeded`, `listFails`, `notPaired`, `twoSenders`, `links`, `ask`, `receipts`.
 - `-BoxMailEphemeral`: keep the device key and session in memory instead of the Keychain.
 - `-BoxMailPairingLink <url>`: pair with this link at launch (a DEBUG build also accepts `http://127.0.0.1:<port>/auth/connect/<code>` for a simulator talking to a local test service).
 
@@ -84,14 +86,14 @@ A DEBUG build reads these launch arguments (Edit Scheme › Run › Arguments; t
 
 ### Development scripts
 
-`scripts/live-check.sh`, `scripts/sim-live-check.sh` and `InboxKit/Sources/LiveCheck` run the app and the protocol against a **throwaway test profile** of Crypt, using Crypt's own fixtures; they expect a Crypt checkout built at `./upstream` (not part of this repository) and write logs to `evidence/` (git-ignored). `scripts/add-gmail-imap.sh` adds a read-only Gmail account over IMAP to a local Crypt profile with `inboxctl`.
+`scripts/live-check.sh`, `scripts/sim-live-check.sh` and `InboxKit/Sources/LiveCheck` run the app and the protocol against a **throwaway test profile** of Crypt, using Crypt's own fixtures; they expect a Crypt checkout built at `./upstream` (not part of this repository), `python3`, `bun`, Xcode Command Line Tools, and a simulator named `Box Mail iPhone`, and write logs to `evidence/` (git-ignored). `scripts/add-gmail-imap.sh` adds a read-only Gmail account over IMAP to a local Crypt profile with `inboxctl`.
 
 ## Status and limitations
 
 - **Unofficial.** Built against Crypt's documented service API; a change upstream can break it.
 - **Early.** It works day to day for its author, but expect rough edges. Attachments on a real device are lightly tested.
 - **Depends on a modified Crypt for some things.** Stock Crypt (at the time of writing) treats IMAP accounts as read-only for some writes, and its post-send check can fail with providers that rewrite the Message-ID (such as SES-based ones) or when a filter moves the check message out of the inbox. Box Mail's author runs a modified Crypt with opt-in IMAP writes for Nightmail, those send-check fixes and a few reliability fixes; with stock Crypt, those accounts may be read-only in Box Mail and sends may report as unconfirmed.
-- Notifications need your own Apple Push Notifications key and the small notifier in `notifier/` running on your Mac, because Crypt has no push of its own.
+- Notifications need your own Apple Push Notifications key and a companion Mac notifier service (not included in this repository), because Crypt has no push of its own.
 - iPhone only, portrait.
 
 ## Credits
