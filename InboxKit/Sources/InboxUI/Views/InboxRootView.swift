@@ -24,16 +24,18 @@ public struct InboxRootView: View {
     ///   - opener: opens conversations from outside the screens (notifications).
     ///   - onHandOffLink: queues a link on the Mac, returning a failure sentence if it couldn't.
     ///   - asker: the Mac's agent behind the ask box under the list; nil for no ask box.
+    ///   - askHistory: where the Ask window's exchanges are kept (in memory by default).
     public init(service: any MailService,
                 scanner: any CodeScanner = PlaceholderCodeScanner(),
                 onPairingLink: @escaping @MainActor (String) async -> String? = { _ in nil },
                 onOpenSettings: @escaping @MainActor () -> Void = {},
                 opener: MailOpener? = nil,
                 onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil,
-                asker: (any MacAsker)? = nil) {
+                asker: (any MacAsker)? = nil,
+                askHistory: AskHistoryStore? = nil) {
         let model = InboxModel(service: service)
         modelState = State(initialValue: model)
-        askState = State(initialValue: Self.askModel(asker, for: model))
+        askState = State(initialValue: Self.askModel(asker, history: askHistory, for: model))
         self.scanner = scanner
         self.onPairingLink = onPairingLink
         self.onOpenSettings = onOpenSettings
@@ -43,7 +45,7 @@ public struct InboxRootView: View {
 
     init(model: InboxModel, asker: (any MacAsker)? = nil) {
         modelState = State(initialValue: model)
-        askState = State(initialValue: Self.askModel(asker, for: model))
+        askState = State(initialValue: Self.askModel(asker, history: nil, for: model))
         scanner = PlaceholderCodeScanner()
         onPairingLink = { _ in nil }
         onOpenSettings = {}
@@ -53,8 +55,16 @@ public struct InboxRootView: View {
 
     /// The ask box's model: when the Mac has done (or given up on) a request, the list reloads,
     /// so mail the agent moved leaves it.
-    private static func askModel(_ asker: (any MacAsker)?, for model: InboxModel) -> AskModel? {
-        asker.map { AskModel(asker: $0, onFinished: { [weak model] in await model?.reloadList(keepingCount: true) }) }
+    private static func askModel(_ asker: (any MacAsker)?, history: AskHistoryStore?, for model: InboxModel) -> AskModel? {
+        guard let asker else { return nil }
+        let ask = AskModel(asker: asker, history: history ?? .inMemory(),
+                           onFinished: { [weak model] in await model?.reloadList(keepingCount: true) })
+        // Rows that leave while the Mac works on a request travel into the folder the counts or
+        // the words point to (or just leave, when neither does).
+        model.askHints = { [weak ask] in ask?.moveHints() }
+        // Each request goes with what's on screen.
+        ask.context = { [weak model] in model?.askContext() }
+        return ask
     }
 
     public var body: some View {

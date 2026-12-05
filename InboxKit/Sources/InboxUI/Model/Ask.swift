@@ -4,8 +4,9 @@ import Foundation
 /// answer comes back as a short text. The live client is InboxLive's `AskClient`
 /// (`POST /api/ask`, `GET /api/ask/<id>`); the demo has `DemoAsker`.
 public protocol MacAsker: Sendable {
-    /// Leaves the request on the Mac. Throws `AskError` when the Mac won't take it.
-    func send(id: UUID, text: String) async throws
+    /// Leaves the request on the Mac, with what's on screen (nil: nothing). Throws `AskError`
+    /// when the Mac won't take it.
+    func send(id: UUID, text: String, context: AskContext?) async throws
     /// Where the request is. Throws `AskError.expired` once the Mac has forgotten it.
     func status(id: UUID) async throws -> AskStatus
 }
@@ -41,6 +42,8 @@ public enum AskError: Error, Equatable, Sendable {
     case expired
     /// Empty, or longer than `AskLimit.maxCharacters`.
     case invalidText
+    /// The Mac refused the screen context (400 `{"error":"context"}`).
+    case context
     /// Any other status.
     case refused(Int)
 }

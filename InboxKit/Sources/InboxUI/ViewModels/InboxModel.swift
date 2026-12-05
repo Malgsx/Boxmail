@@ -12,6 +12,8 @@ public enum LoadState: Sendable, Hashable {
 public final class InboxModel {
     public let service: any MailService
     public let notices: NoticeCenter
+    /// The order the person dragged the drawer's rows into.
+    public let drawerOrder: DrawerOrder
     public private(set) var clock: MailClock
     @ObservationIgnored private let clockSource: @MainActor () -> MailClock
     @ObservationIgnored private let preferredSender: @MainActor () -> AccountID?
@@ -55,7 +57,9 @@ public final class InboxModel {
                 clock: @escaping @MainActor () -> MailClock = { .current },
                 now: @escaping @MainActor () -> Date = { Date() },
                 preferredSender: @escaping @MainActor () -> AccountID? = { DefaultSender.current() },
-                signature: @escaping @MainActor (AccountID) -> String = { Signature.text(for: $0) }) {
+                signature: @escaping @MainActor (AccountID) -> String = { Signature.text(for: $0) },
+                drawerOrder: DrawerOrder = .standard) {
+        self.drawerOrder = drawerOrder
         self.preferredSender = preferredSender
         self.signature = signature
         self.service = service
@@ -113,7 +117,10 @@ public final class InboxModel {
     }
 
     public func reloadDirectory() async {
-        if let d = try? await service.directory() { directory = d }
+        if let d = try? await service.directory() {
+            directory = d
+            drawerOrder.prune(d)
+        }
     }
 
     public func reloadConnection() async {
@@ -132,6 +139,8 @@ public final class InboxModel {
         do {
             let page = try await service.listPage(place: place, tab: place.hasTabs ? tab : nil, after: nil, limit: limit)
             guard generation == listGeneration else { await newerReloadSettled(generation); return }
+            // In the same moment the rows leave, those that were filed into a folder set off.
+            launchExpectedMove(old: rows, new: page.rows, oldTabs: tabInfos, newTabs: page.tabs)
             rows = page.rows
             if !searching { reconcileSelection(with: rows) }
             nextCursor = page.next
@@ -194,6 +203,120 @@ public final class InboxModel {
     }
 
     public var placeName: String { directory?.name(of: place) ?? "All inboxes" }
+
+    // MARK: Moves, seen going into their folder
+
+    /// The move under way (MoveFlightLayer draws it), nil when none.
+    public private(set) var flight: MoveFlight?
+    /// Rows of the flight still on their way, by tab; the tab counts each in as it lands.
+    public private(set) var arriving: [ListTab: Int] = [:]
+    /// Bumped as each row lands in a tab (the tab pulses).
+    public private(set) var landings: [ListTab: Int] = [:]
+    /// Where each row was last on screen, and the tabs, the tab strip and the folders button.
+    @ObservationIgnored var rowFrames: [ConversationID: CGRect] = [:]
+    @ObservationIgnored var tabFrames: [ListTab: CGRect] = [:]
+    @ObservationIgnored var tabStripFrame: CGRect = .zero
+    @ObservationIgnored var foldersFrame: CGRect = .zero
+    /// Reduce Motion: rows leave with a plain fade.
+    @ObservationIgnored var reduceMotion = false
+    /// The next reload's leaving rows were filed into a folder (by an Ask or a bulk move); it
+    /// lapses if no reload comes soon.
+    @ObservationIgnored private var expectedMove: (destination: ListTab?, hints: [String], until: Date)?
+    /// While an Ask is with the Mac (and briefly after), its words: rows leaving then were most
+    /// likely filed by the Mac, whose changes come as ordinary list updates while it works.
+    @ObservationIgnored public var askHints: @MainActor () -> [String]? = { nil }
+
+    /// The next reload follows a move: `destination` when it's known, else worked out from the
+    /// counts or the words (`MoveInference`).
+    func expectMove(to destination: ListTab?, hints: [String] = []) {
+        expectedMove = (destination, hints, Date().addingTimeInterval(8))
+    }
+
+    private func launchExpectedMove(old: [ListRow], new: [ListRow], oldTabs: [TabInfo], newTabs: [TabInfo]) {
+        if let expected = expectedMove, expected.until <= Date() { expectedMove = nil }
+        let fromAsk = expectedMove == nil ? askHints() : nil
+        guard expectedMove != nil || fromAsk != nil else { return }
+        let kept = Set(new.map(\.id))
+        let gone = old.filter { !kept.contains($0.id) }
+        guard !gone.isEmpty else { return }
+        let known = expectedMove?.destination
+        let hints = expectedMove?.hints ?? fromAsk ?? []
+        // A known folder (a bulk move) holds for the whole operation, whose rows may leave over
+        // several reloads; a guess is made afresh each time.
+        if known == nil { expectedMove = nil }
+        let destination = known
+            ?? MoveInference.destination(goneCount: gone.count, before: oldTabs, after: newTabs, current: tab, hints: hints)
+        guard let destination else { return }
+        launch(gone, to: destination, countsIncludeThem: true)
+    }
+
+    /// Sends the rows that are on screen into the tab. They leave the list now; the flight is drawn
+    /// over it and never holds anything up.
+    func launch(_ leaving: [ListRow], to destination: ListTab, countsIncludeThem: Bool) {
+        var shown = leaving.filter { visibleRows.contains($0.id) && rowFrames[$0.id] != nil }
+        let counts = countsIncludeThem && !reduceMotion
+        let f: MoveFlight
+        if let current = flight, current.destination == destination, current.countsIncludeThem == counts {
+            // More rows for the same folder while the first are in the air: they join (those
+            // already flying carry on rather than start over).
+            shown = shown.filter { row in !current.rows.contains { $0.id == row.id } }
+            guard !shown.isEmpty else { return }
+            f = MoveFlight(id: current.id, rows: current.rows + shown, frames: current.frames.merging(rowFrames) { $1 },
+                           destination: destination, countsIncludeThem: counts)
+            arriving[destination, default: 0] += counts ? shown.filter(\.unread).count : 0
+        } else {
+            guard !shown.isEmpty else { return }
+            f = MoveFlight(id: UUID(), rows: shown, frames: rowFrames, destination: destination,
+                           countsIncludeThem: counts)
+            arriving[destination] = counts ? shown.filter(\.unread).count : 0
+        }
+        flight = f
+        let total = reduceMotion ? 0.3 : MoveStagger.total(count: shown.count, flight: MoveAnimation.flight, gap: MoveAnimation.gap)
+        flightEnds = max(flightEnds, Date().addingTimeInterval(total + 0.15))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(total + 0.2))
+            guard let self, self.flight?.id == f.id, Date() >= self.flightEnds else { return }
+            self.flight = nil
+            self.arriving[destination] = nil
+        }
+    }
+    @ObservationIgnored private var flightEnds = Date.distantPast
+
+    /// A row of the flight reached its tab.
+    func landed(_ row: ListRow, flight id: UUID) {
+        guard let f = flight, f.id == id else { return }
+        if f.countsIncludeThem, row.unread, let n = arriving[f.destination], n > 0 { arriving[f.destination] = n - 1 }
+        landings[f.destination, default: 0] += 1
+    }
+
+    // MARK: What's on screen (for the Ask bar)
+
+    /// The rows the list has on screen now (as the list shows and hides them while scrolling).
+    @ObservationIgnored private(set) var visibleRows: Set<ConversationID> = []
+    func rowAppeared(_ id: ConversationID) { visibleRows.insert(id) }
+    func rowDisappeared(_ id: ConversationID) { visibleRows.remove(id) }
+
+    /// What the Ask bar sends along: the selection while selecting, else the rows on screen, in
+    /// the list's order. Nil with nothing listed.
+    public func askContext() -> AskContext? {
+        let account: AccountID? = switch place {
+        case .inbox(let a), .label(let a, _): a
+        default: nil
+        }
+        let tabName = place.hasTabs ? displayTabs.first(where: \.isCurrent)?.title : nil
+        let chosen: [ListRow]
+        if let selection {
+            chosen = rows.filter { selection.contains($0.id) }
+        } else {
+            var shown = rows.filter { visibleRows.contains($0.id) }
+            // Before the list has reported anything: the top rows.
+            if shown.isEmpty { shown = Array(rows.prefix(12)) }
+            chosen = shown
+        }
+        guard !rows.isEmpty else { return nil }
+        return AskContext(screen: .list, title: placeName, account: account, tab: tabName,
+                          selected: selection != nil, items: chosen.filter { $0.draftID == nil }.map(AskContext.Item.init))
+    }
 
     public var sections: [ListSection] { ListRules.sections(rows, clock: clock) }
 
@@ -285,6 +408,8 @@ public final class InboxModel {
 
     /// File one conversation under a label: the row leaves, the notice offers Undo.
     func move(_ id: ConversationID, to label: MailLabel, subject: String) async {
+        // Seen going into its folder's tab (its count catches up when the Mac's change comes).
+        if let leaving = row(id) { launch([leaving], to: .label(label.id), countsIncludeThem: false) }
         await remove(id, subject: subject, text: Words.movedTo(label.name)) { try await self.service.move(id, to: label.id) }
     }
 
@@ -318,6 +443,8 @@ public final class InboxModel {
         guard !targets.isEmpty else { return }
         applyingSelection = true
         defer { applyingSelection = false }
+        // Filed rows travel into the folder's tab, in whichever reload they leave.
+        if case .move(let label) = action { expectMove(to: .label(label.id)) }
 
         var tokens: [UndoToken] = []
         var unchanged = 0
@@ -340,6 +467,7 @@ public final class InboxModel {
 
         if selection != nil { selection = failed.isEmpty ? nil : failed }
         await refreshAfterSelectionChange()
+        expectedMove = nil
         if tokens.isEmpty && unchanged == 0 {
             if let failure { notices.post(Notice(failure)) }
         } else {

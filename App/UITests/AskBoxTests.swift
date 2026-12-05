@@ -111,7 +111,186 @@ final class AskBoxTests: XCTestCase {
         XCTAssertTrue(askField(in: app).waitForExistence(timeout: 5))
     }
 
+    /// The answer card opens the Ask window: the exchange as a conversation, another request sent
+    /// from it (with the list under it as its screen), both kept, and the history opener after.
+    @MainActor
+    func testTheAskWindow() {
+        let app = launchAsk()
+        let field = askField(in: app)
+        XCTAssertFalse(app.buttons["ask-history"].exists, "a history opener with no history")
+        field.tap()
+        field.typeText(request)
+        app.buttons["ask-send"].tap()
+        XCTAssertTrue(app.staticTexts["ask-answer"].waitForExistence(timeout: 25), "no answer")
+        XCTAssertTrue(app.buttons["ask-open"].exists, "the card doesn't say it opens")
+
+        // Tapping the card (not its controls) opens the window.
+        app.staticTexts["ask-answer"].tap()
+        let window = app.descendants(matching: .any)["ask-thread"]
+        XCTAssertTrue(window.waitForExistence(timeout: 5), "the card didn't open the window")
+        XCTAssertTrue(app.staticTexts["Ask"].exists)
+        XCTAssertEqual(bubbles("ask-bubble-request", in: app).count, 1)
+        XCTAssertEqual(bubbles("ask-bubble-answer", in: app).count, 1)
+        XCTAssertTrue(bubbles("ask-bubble-answer", in: app).firstMatch.label.contains(answer))
+        capture("window-1-one-exchange", in: app)
+
+        // Another request from inside the window: about the list under it.
+        let inner = app.textFields["ask-thread-field"].exists ? app.textFields["ask-thread-field"] : app.textViews["ask-thread-field"]
+        XCTAssertTrue(inner.exists, "no Ask field in the window")
+        inner.tap()
+        inner.typeText("Move the emails on this screen to Technology")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(inner.frame.maxY, keyboard.frame.minY + 1, "the keyboard covers the window's field")
+        capture("window-4-with-keyboard", in: app)
+        app.buttons["ask-thread-send"].tap()
+        let pending = app.descendants(matching: .any)["ask-bubble-pending"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 5), "no pending reply for the new request")
+        if app.keyboards.firstMatch.exists { window.swipeDown(velocity: .slow) }
+        wait(for: pending, label: "Working", timeout: 10)
+        XCTAssertEqual(bubbles("ask-bubble-request", in: app).count, 2)
+        capture("window-3-working", in: app)
+        let second = bubbles("ask-bubble-answer", in: app).element(boundBy: 1)
+        XCTAssertTrue(second.waitForExistence(timeout: 20), "the second answer never came")
+        XCTAssertTrue(second.label.contains("on this screen to Technology"), second.label)
+        XCTAssertFalse(pending.exists, "the pending reply stayed beside the answer")
+        capture("window-2-two-exchanges", in: app)
+
+        // Closed: the card shows the latest; put away, the history opener brings both back.
+        app.buttons["ask-thread-done"].tap()
+        XCTAssertTrue(waitUntilGone(window, timeout: 5))
+        XCTAssertTrue(app.staticTexts["ask-answer"].label.contains("on this screen"), "the card isn't the latest")
+        app.buttons["ask-dismiss"].tap()
+        let opener = app.buttons["ask-history"]
+        XCTAssertTrue(opener.waitForExistence(timeout: 5), "no history opener once the card is away")
+        capture("window-5-history-opener", in: app)
+        opener.tap()
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        XCTAssertEqual(bubbles("ask-bubble-request", in: app).count, 2)
+        XCTAssertEqual(bubbles("ask-bubble-answer", in: app).count, 2)
+        capture("window-6-reopened-from-history", in: app)
+
+        // A tap on the conversation puts the window's keyboard away; the words stay.
+        let again = app.textFields["ask-thread-field"].exists ? app.textFields["ask-thread-field"] : app.textViews["ask-thread-field"]
+        again.tap()
+        again.typeText("And the Figma ones")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        bubbles("ask-bubble-request", in: app).firstMatch.tap()
+        XCTAssertTrue(waitUntilGone(app.keyboards.firstMatch, timeout: 5), "tapping the conversation left the keyboard up")
+        XCTAssertEqual(again.value as? String, "And the Figma ones")
+    }
+
+    /// With the keyboard up, a tap or a drag above the field only puts it away: the row under the
+    /// finger doesn't open, and the words stay in the field.
+    @MainActor
+    func testTappingOutsidePutsTheKeyboardAway() {
+        let app = launchAsk()
+        let field = askField(in: app)
+        let keyboard = app.keyboards.firstMatch
+        // A row that stays in view above the keyboard (the test mustn't scroll to reach it).
+        let lunch = row("Sasha Ellis, Sunday afternoon", in: app)
+
+        field.tap()
+        field.typeText("Draft words")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        capture("keyboard-1-up", in: app)
+        lunch.tap()
+        XCTAssertTrue(waitUntilGone(keyboard, timeout: 5), "a tap on a row left the keyboard up")
+        XCTAssertFalse(app.buttons["Back"].exists, "the first tap opened the row as well")
+        XCTAssertEqual(askField(in: app).value as? String, "Draft words", "the words went")
+        capture("keyboard-2-tap-on-a-row-only-dismissed", in: app)
+        // The next tap opens it as usual.
+        lunch.tap()
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5), "the row didn't open after the keyboard went")
+        app.buttons["Back"].tap()
+
+        // The header too.
+        askField(in: app).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.staticTexts["All inboxes"].tap()
+        XCTAssertTrue(waitUntilGone(keyboard, timeout: 5), "a tap on the header left the keyboard up")
+
+        // And dragging the list.
+        askField(in: app).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        lunch.swipeDown(velocity: .slow)
+        XCTAssertTrue(waitUntilGone(keyboard, timeout: 5), "dragging the list left the keyboard up")
+        XCTAssertEqual(askField(in: app).value as? String, "Draft words")
+    }
+
+    /// "On this screen" means the rows on screen: the demo's Mac files the Work ones on screen.
+    @MainActor
+    func testMoveTheEmailsOnThisScreen() {
+        let app = launchAsk()
+        let work = row("Marcus Bell, Lunch?", in: app)
+        let family = row("Sasha Ellis, Sunday afternoon", in: app)
+        XCTAssertTrue(work.waitForExistence(timeout: 5) && family.exists)
+        capture("context-1-before", in: app)
+        let field = askField(in: app)
+        field.tap()
+        field.typeText("Move the emails on this screen to Technology")
+        app.buttons["ask-send"].tap()
+        let said = app.staticTexts["ask-answer"]
+        XCTAssertTrue(said.waitForExistence(timeout: 25))
+        XCTAssertTrue(said.label.hasPrefix("Moved ") && said.label.contains("on this screen to Technology"), said.label)
+        XCTAssertTrue(waitUntilGone(work, timeout: 10), "a Work row on screen wasn't moved")
+        XCTAssertTrue(waitUntilGone(linearRow(in: app), timeout: 5))
+        XCTAssertTrue(family.exists, "a Family row (no Technology folder) moved")
+        capture("context-2-after", in: app)
+    }
+
+    /// Minimized to the pill: working, the answer signalled, the list scrolled under it, back.
+    @MainActor
+    func testMinimizedPill() {
+        let app = launchAsk()
+        let field = askField(in: app)
+        field.tap()
+        field.typeText(request)
+        app.buttons["ask-send"].tap()
+        let minimize = app.buttons["ask-minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
+        minimize.tap()
+        let small = app.buttons["ask-minimized"]
+        XCTAssertTrue(small.waitForExistence(timeout: 5), "nothing minimized")
+        XCTAssertFalse(app.otherElements["ask-card"].exists)
+        XCTAssertTrue(small.label.contains("Waiting") || small.label.contains("Working"), small.label)
+        sleep(4)
+        capture("min-pill-working", in: app)
+        let arrived = NSPredicate(format: "label BEGINSWITH %@", "Answer from your Mac")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: arrived, object: small)], timeout: 20), .completed,
+                       "the minimized form never said the answer came: \(small.label)")
+        XCTAssertTrue(small.label.contains(answer))
+        capture("min-pill-answered", in: app)
+        app.swipeUp(velocity: .slow)
+        sleep(1)
+        XCTAssertTrue(small.exists, "the minimized form went when the list scrolled")
+        capture("min-pill-scrolled", in: app)
+        small.tap()
+        XCTAssertTrue(app.staticTexts["ask-answer"].waitForExistence(timeout: 5), "tapping it didn't bring the card back")
+    }
+
     // MARK: Helpers
+
+    @MainActor
+    private func launchAsk(extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-BoxMailDemo", "ask", "-BoxMail.askBar", "YES"] + extra
+        app.launch()
+        XCTAssertTrue(app.staticTexts["All inboxes"].waitForExistence(timeout: 15))
+        XCTAssertTrue(askField(in: app).waitForExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor
+    private func bubbles(_ id: String, in app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(identifier: id)
+    }
+
+    @MainActor
+    private func row(_ label: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+    }
+
 
     @MainActor
     private func askField(in app: XCUIApplication) -> XCUIElement {

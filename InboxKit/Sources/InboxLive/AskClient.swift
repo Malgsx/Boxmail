@@ -42,20 +42,48 @@ public actor AskClient: MacAsker {
         }
     }
 
-    static func body(id: UUID, text: String) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["id": wire(id), "text": text], options: [.sortedKeys, .withoutEscapingSlashes])
+    static let jsonOptions: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+
+    /// The screen as the Mac reads it: wire account and conversation ids (not the screens' own),
+    /// `null` for no account or tab. Rows that aren't conversations on the Mac (drafts) are left out.
+    static func contextObject(_ context: AskContext) -> [String: Any] {
+        let items: [[String: Any]] = context.items.compactMap { item in
+            guard let key = LiveID.key(item.conversation) else { return nil }
+            return ["account": key.account.rawValue, "id": key.id.rawValue, "from": item.from,
+                    "subject": item.subject, "unread": item.unread]
+        }
+        return ["screen": context.screen.rawValue, "title": context.title,
+                "account": context.account.map { LiveID.account($0).rawValue as Any } ?? NSNull(),
+                "tab": context.tab.map { $0 as Any } ?? NSNull(),
+                "selected": context.selected, "items": items]
     }
 
-    /// `POST /api/ask` (202). Text is trimmed and must be 1 to 2,000 characters.
-    public func send(id: UUID, text: String) async throws {
+    /// The context within the Mac's 8 KiB, rows dropped from the end until it fits; nil when
+    /// there's none (or even its bare shape is too big).
+    static func fittedContext(_ context: AskContext?) throws -> [String: Any]? {
+        guard let context else { return nil }
+        let fitted = try context.fitted { try JSONSerialization.data(withJSONObject: contextObject($0), options: jsonOptions) }
+        return fitted.map { contextObject($0.0) }
+    }
+
+    static func body(id: UUID, text: String, context: AskContext? = nil) throws -> Data {
+        var object: [String: Any] = ["id": wire(id), "text": text]
+        if let screen = try fittedContext(context) { object["context"] = screen }
+        return try JSONSerialization.data(withJSONObject: object, options: jsonOptions)
+    }
+
+    /// `POST /api/ask` (202). Text is trimmed and must be 1 to 2,000 characters; the screen goes
+    /// along as `context` when there is one.
+    public func send(id: UUID, text: String, context: AskContext?) async throws {
         guard let text = AskLimit.prepared(text) else { throw AskError.invalidText }
-        let r = try await request("POST", path: "api/ask", body: try Self.body(id: id, text: text))
-        let (_, head) = try await exchange(r)
+        let r = try await request("POST", path: "api/ask", body: try Self.body(id: id, text: text, context: context))
+        let (data, head) = try await exchange(r)
         switch head.status {
         case 200, 201, 202: return
         case 404, 405: throw AskError.unsupported
         case 429: throw AskError.busy
         case 401: throw AskError.unauthorized
+        case 400 where Self.refusedContext(data): throw AskError.context
         case 400, 413, 422: throw AskError.invalidText
         default: throw AskError.refused(head.status)
         }
@@ -72,6 +100,12 @@ public actor AskClient: MacAsker {
         case 401: throw AskError.unauthorized
         default: throw AskError.refused(head.status)
         }
+    }
+
+    /// A 400 whose body is `{"error":"context"}`.
+    static func refusedContext(_ data: Data) -> Bool {
+        struct Refusal: Decodable { var error: String }
+        return (try? JSONDecoder().decode(Refusal.self, from: data))?.error == "context"
     }
 
     static func status(from data: Data) throws -> AskStatus {

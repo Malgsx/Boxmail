@@ -5,6 +5,7 @@ import Foundation
 public actor DemoAsker: MacAsker {
     private struct Asked {
         var text: String
+        var context: AskContext?
         var at: ContinuousClock.Instant
         var answer: String?
     }
@@ -24,9 +25,9 @@ public actor DemoAsker: MacAsker {
         self.working = working
     }
 
-    public func send(id: UUID, text: String) async throws {
+    public func send(id: UUID, text: String, context: AskContext?) async throws {
         guard let text = AskLimit.prepared(text) else { throw AskError.invalidText }
-        asked[id] = Asked(text: text, at: clock.now)
+        asked[id] = Asked(text: text, context: context, at: clock.now)
     }
 
     public func status(id: UUID) async throws -> AskStatus {
@@ -35,7 +36,7 @@ public actor DemoAsker: MacAsker {
         if let answer = a.answer { return AskStatus(state: .done, answer: answer) }
         if elapsed < waiting { return AskStatus(state: .waiting) }
         if elapsed < waiting + working { return AskStatus(state: .working) }
-        let answer = await service.carryOut(a.text)
+        let answer = await service.carryOut(a.text, context: a.context)
         a.answer = answer
         asked[id] = a
         return AskStatus(state: .done, answer: answer)

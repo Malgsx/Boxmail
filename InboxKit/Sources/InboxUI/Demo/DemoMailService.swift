@@ -200,6 +200,8 @@ public actor DemoMailService: MailService {
         }
         var out = [info(.important, "Important"), info(.other, "Other")]
         if case .inbox(let a) = place, a != DemoData.work { return out }
+        // The Ask demo files mail under Technology: pinned, so moves can be seen going into it.
+        if options.scenario == .ask { out.append(info(.label(DemoData.technology), "Technology")) }
         out.append(info(.label(DemoData.receipts), "Receipts"))
         out.append(info(.label(DemoData.travel), "Travel"))
         return out
@@ -356,10 +358,17 @@ public actor DemoMailService: MailService {
         return token
     }
 
-    /// What the demo's "Mac" does with an ask-box request: it knows one thing, filing the Linear
-    /// mail in the inboxes under Work's Technology folder. The answer says what it did.
-    public func carryOut(_ request: String) -> String {
-        guard request.lowercased().contains("linear") else {
+    /// What the demo's "Mac" does with an Ask request. It knows two things: filing the
+    /// conversations on screen (the request's context) under a folder the request names ("move
+    /// the emails on this screen to Technology"), and filing the Linear mail in the inboxes under
+    /// Work's Technology folder. The answer says what it did.
+    public func carryOut(_ request: String, context: AskContext? = nil) -> String {
+        let words = request.lowercased()
+        let onScreen = ["screen", "these", "this", "selected", "shown"].contains { words.contains($0) }
+        if onScreen, let context, !context.items.isEmpty {
+            return moveShown(context.items.map(\.conversation), request: words)
+        }
+        guard words.contains("linear") else {
             return "The demo's Mac only knows how to move Linear mail."
         }
         guard let work = accounts.firstIndex(where: { $0.id == DemoData.work }),
@@ -376,6 +385,36 @@ public actor DemoMailService: MailService {
         emit(.list)
         emit(.directory)
         return "Moved \(moved) emails from Linear to Technology."
+    }
+
+    /// Files the listed conversations under the folder the request names, where their account has
+    /// one by that name.
+    private func moveShown(_ ids: [ConversationID], request: String) -> String {
+        let names = Set(accounts.flatMap(\.labels).map(\.name))
+        guard let name = names.sorted().first(where: { request.contains($0.lowercased()) }) else {
+            return "Which folder should they go to?"
+        }
+        var moved = 0
+        var stayed = 0
+        for id in ids {
+            guard let i = convs.firstIndex(where: { $0.id == id }), convs[i].inInbox, !convs[i].trashed else { continue }
+            guard let label = account(convs[i].account)?.labels.first(where: { $0.name == name }),
+                  account(convs[i].account)?.readOnly != true else {
+                stayed += 1
+                continue
+            }
+            convs[i].labels = [label.id]
+            convs[i].inInbox = false
+            moved += 1
+        }
+        if moved > 0 {
+            emit(.list)
+            emit(.directory)
+        }
+        let what = moved == 1 ? "1 conversation" : "\(moved) conversations"
+        var answer = "Moved \(what) on this screen to \(name)."
+        if stayed > 0 { answer += " \(stayed) \(stayed == 1 ? "is" : "are") in accounts without a \(name) folder, so \(stayed == 1 ? "it" : "they") stayed." }
+        return answer
     }
 
     public func undo(_ token: UndoToken) async throws {

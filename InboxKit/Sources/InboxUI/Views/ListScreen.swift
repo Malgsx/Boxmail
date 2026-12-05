@@ -8,6 +8,8 @@ struct ListScreen: View {
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AskBar.key) private var askBarOn = AskBar.defaultValue
+    /// The Ask field has the keyboard up.
+    @State private var askEditing = false
 
     /// The ask box under the rows, with New message beside it; out of the way while selecting.
     private var showsAskDock: Bool { ask != nil && askBarOn && model.selection == nil }
@@ -24,6 +26,27 @@ struct ListScreen: View {
             content
         }
         .background(palette.page)
+        // Rows filed into a folder travel into its tab over the list.
+        .overlay { MoveFlightLayer(model: model) }
+        // While the Ask field is being written in, a tap or a drag anywhere above it only puts the
+        // keyboard away (as iPhone does), without opening the row under the finger; the words stay.
+        .overlay {
+            if askEditing {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { askEditing = false }
+                    .gesture(DragGesture(minimumDistance: 6).onChanged { _ in askEditing = false })
+                    .accessibilityHidden(true)
+                    .accessibilityIdentifier("ask-keyboard-dismiss")
+            }
+        }
+        .onPreferenceChange(TabFramesKey.self) { model.tabFrames = $0 }
+        .onPreferenceChange(MailboxFramesKey.self) { frames in
+            if let strip = frames["strip"] { model.tabStripFrame = strip }
+            if let folders = frames["folders"] { model.foldersFrame = folders }
+        }
+        .onAppear { model.reduceMotion = reduceMotion }
+        .onChange(of: reduceMotion) { _, now in model.reduceMotion = now }
         .animation(Motion.rows(reduceMotion), value: model.selection != nil)
         .overlay(alignment: .bottomTrailing) {
             if model.selection == nil && !showsAskDock {
@@ -41,9 +64,9 @@ struct ListScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.conversation == nil && !model.searching {
                 VStack(spacing: 0) {
-                    SelectionFooter(model: model)
+                    SelectionFooter(model: model, ask: ask)
                     if showsAskDock, let ask {
-                        AskDock(model: ask) { Task { await model.newMessage() } }
+                        AskDock(model: ask, editing: $askEditing) { Task { await model.newMessage() } }
                             .transition(.opacity)
                     }
                 }
@@ -53,6 +76,14 @@ struct ListScreen: View {
         // Following the request lives with the list, not the dock: it carries on while a
         // conversation is open over the list, and stops when the mailbox goes away.
         .task(id: ask?.followKey) { await ask?.follow() }
+        // The Ask window: the history as a conversation, over the list (which it keeps as the
+        // screen's context for what's sent from it).
+        .sheet(isPresented: Binding(get: { ask?.showingThread ?? false },
+                                    set: { if !$0 { ask?.closeThread() } })) {
+            if let ask {
+                AskThreadSheet(model: ask, clock: model.clock).inboxTheme()
+            }
+        }
         .accessibilityAction(.escape) { model.cancelSelection() }
     }
 
@@ -67,6 +98,7 @@ struct ListScreen: View {
     private var band: some View {
         HStack(spacing: 0) {
             BandButton(glyph: .menu, label: Words.folders) { model.drawerOpen = true }
+                .reportsFrame(MailboxFramesKey.self) { ["folders": $0] }
             Text(model.placeName)
                 .inboxFont(.bandTitle, weight: 600)
                 .lineLimit(1)
@@ -103,14 +135,31 @@ struct ListScreen: View {
                             Text(t.title)
                                 .inboxFont(.tab, weight: t.isCurrent ? 600 : 500)
                                 .foregroundStyle(t.isCurrent ? palette.ink : palette.faint)
-                            if let n = t.count {
-                                Text(String(n))
+                            // While moved rows are on their way in, the count waits for them and
+                            // ticks up as each lands (no number while it would be none).
+                            if let n = t.count, n - (model.arriving[t.tab] ?? 0) > 0 {
+                                let shown = n - (model.arriving[t.tab] ?? 0)
+                                Text(String(shown))
                                     .inboxFont(.tab, tabular: true)
                                     .foregroundStyle(palette.faint)
+                                    .contentTransition(.numericText(value: Double(shown)))
+                                    .animation(Motion.rows(reduceMotion), value: shown)
                             }
                         }
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
+                        // Each arrival: a small pulse (none with Reduce Motion).
+                        .keyframeAnimator(initialValue: CGFloat(1), trigger: model.landings[t.tab] ?? 0) { view, scale in
+                            view.scaleEffect(scale, anchor: .center)
+                        } keyframes: { _ in
+                            if reduceMotion {
+                                LinearKeyframe(CGFloat(1), duration: 0.01)
+                            } else {
+                                SpringKeyframe(CGFloat(1.14), duration: 0.12, spring: .snappy)
+                                SpringKeyframe(CGFloat(1), duration: 0.28, spring: .bouncy)
+                            }
+                        }
+                        .reportsFrame(TabFramesKey.self) { [t.tab: $0] }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(t.count.map { "\(t.title), \($0) unread" } ?? t.title)
@@ -120,6 +169,7 @@ struct ListScreen: View {
             .padding(.horizontal, 20)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .reportsFrame(MailboxFramesKey.self) { ["strip": $0] }
     }
 
     @ViewBuilder private var content: some View {
@@ -166,6 +216,8 @@ struct SelectionBand: View {
 
 struct SelectionFooter: View {
     let model: InboxModel
+    var ask: AskModel? = nil
+    @AppStorage(AskBar.key) private var askBarOn = AskBar.defaultValue
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -196,6 +248,15 @@ struct SelectionFooter: View {
                             .foregroundStyle(palette.danger)
                     }
                     .accessibilityIdentifier("delete-selection")
+                    // Ask the Mac about the selected conversations (the window opens with them as
+                    // its context).
+                    if let ask, askBarOn {
+                        Button(action: ask.openThread) {
+                            Image(systemName: "text.bubble")
+                                .accessibilityLabel(Words.askAboutSelection)
+                        }
+                        .accessibilityIdentifier("ask-selection")
+                    }
                 }
                 .buttonStyle(ChipButtonStyle())
                 .disabled(selection.isEmpty || model.applyingSelection)
@@ -249,6 +310,9 @@ struct RowList: View {
         .background(palette.page)
         .environment(\.defaultMinListRowHeight, 0)
         .refreshable { await model.reloadList(keepingCount: true) }
+        .onPreferenceChange(RowFramesKey.self) { frames in
+            if pages { model.rowFrames.merge(frames) { $1 } }
+        }
         // Rows leave and come back (archive, delete, move, Undo) with the list closing over them.
         .animation(Motion.rows(reduceMotion), value: rows.map(\.id))
     }
@@ -269,8 +333,11 @@ struct RowList: View {
         .buttonStyle(RowButtonStyle())
         .plainRow(palette)
         .onAppear {
+            if pages { model.rowAppeared(row.id) }
             if pages, row.id == rows.last?.id { Task { await model.loadMore() } }
         }
+        .onDisappear { if pages { model.rowDisappeared(row.id) } }
+        .reportsFrame(RowFramesKey.self) { [row.id: $0] }
         // A draft's row has no actions of its own: it opens the composer, nothing else.
         if model.selection != nil {
             line

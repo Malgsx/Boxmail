@@ -1,0 +1,181 @@
+import SwiftUI
+
+/// The Ask window: every exchange kept on this iPhone as a conversation, the person's requests on
+/// their side and the Mac's answers on the other, oldest at the top, in the mail thread's bubbles.
+/// A request still with the Mac shows its status as the pending reply, and the answer rises in
+/// over it. The Ask field at the foot sends another; Clear forgets them all.
+struct AskThreadSheet: View {
+    let model: AskModel
+    let clock: MailClock
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var text = ""
+    @State private var confirmingClear = false
+    @FocusState private var focused: Bool
+
+    private var hasFinished: Bool { model.history.contains { $0.outcome != nil } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            band
+            Hairline()
+            thread
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            AskField(model: model, text: $text, focused: $focused, fieldID: "ask-thread-field", sendID: "ask-thread-send", send: send)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+                .background(palette.page.ignoresSafeArea(edges: .bottom))
+                .onChange(of: model.returned) { _, back in
+                    if back != nil, let words = model.takeReturned(), text.isEmpty { text = words }
+                }
+        }
+        .background(palette.page)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ask-thread")
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .confirmationDialog(Words.askClearQuestion, isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button(Words.askClear, role: .destructive) { model.clear() }
+                .accessibilityIdentifier("ask-thread-clear-confirm")
+        }
+    }
+
+    /// Clear, the title, Done: as the composer's band.
+    private var band: some View {
+        HStack(spacing: 0) {
+            Button(Words.askClear) { confirmingClear = true }
+                .inboxFont(.row)
+                .foregroundStyle(hasFinished ? palette.ink : palette.faint)
+                .frame(minWidth: 64, minHeight: 44, alignment: .leading)
+                .buttonStyle(.plain)
+                .disabled(!hasFinished)
+                .accessibilityIdentifier("ask-thread-clear")
+            Text(Words.askThreadTitle)
+                .inboxFont(.bandTitle, weight: 600)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            Button(Words.done) { model.closeThread() }
+                .inboxFont(.row, weight: 600)
+                .foregroundStyle(palette.ink)
+                .frame(minWidth: 64, minHeight: 44, alignment: .trailing)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("ask-thread-done")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var thread: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 18) {
+                    if model.history.isEmpty {
+                        Text(Words.askThreadEmpty)
+                            .inboxFont(.row)
+                            .foregroundStyle(palette.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                            .padding(.top, 60)
+                    }
+                    ForEach(model.history) { exchange in
+                        AskExchangeView(exchange: exchange, pending: model.pendingStatus(of: exchange), clock: clock)
+                            .id(exchange.id)
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 16)
+                .animation(Motion.place(reduceMotion), value: model.history)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            // A tap on the conversation puts the keyboard away (selecting text still works: that's
+            // a long press).
+            .simultaneousGesture(TapGesture().onEnded { focused = false })
+            .onChange(of: model.history) { _, _ in
+                withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: focused) { _, now in
+                if now { withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("end", anchor: .bottom) } }
+            }
+        }
+    }
+
+    private func send() {
+        let typed = text
+        guard AskLimit.prepared(typed) != nil, !model.isRunning else { return }
+        text = ""
+        Task { await model.submit(typed, fromThread: true) }
+    }
+}
+
+/// One exchange: the request as the person's bubble, the Mac's reply (or its status, while it
+/// works) as the other side's.
+struct AskExchangeView: View {
+    let exchange: AskExchange
+    /// "Waiting for your Mac" / "Working" while there's no outcome yet.
+    let pending: String?
+    let clock: MailClock
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 8) {
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(exchange.request)
+                    .inboxFont(.body)
+                    .foregroundStyle(Color.white)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .bubbleSurface(mine: true, palette: palette)
+                    .accessibilityLabel("You asked: \(exchange.request)")
+                    .accessibilityIdentifier("ask-bubble-request")
+                Text(clock.listDate(exchange.asked))
+                    .inboxFont(.meta, tabular: true)
+                    .foregroundStyle(palette.faint)
+                    .padding(.horizontal, 12)
+            }
+            .bubbleRow(mine: true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Words.askMacName)
+                    .inboxFont(.meta, weight: 500)
+                    .foregroundStyle(palette.faint)
+                    .padding(.horizontal, 12)
+                    .accessibilityHidden(true)
+                reply
+                    .fixedSize(horizontal: false, vertical: true)
+                    .bubbleSurface(mine: false, palette: palette)
+            }
+            .bubbleRow(mine: false)
+        }
+    }
+
+    /// The pending line, then (rising in over it) the answer or why it didn't happen.
+    @ViewBuilder private var reply: some View {
+        Group {
+            switch exchange.outcome {
+            case nil:
+                AskWorkingLine(words: pending ?? Words.askWaiting, id: "ask-bubble-pending")
+            case .answered(let said)?:
+                Text(said)
+                    .inboxFont(.body)
+                    .foregroundStyle(palette.ink)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("\(Words.askMacName): \(said)")
+                    .accessibilityIdentifier("ask-bubble-answer")
+            case .failed(let said)?:
+                Text(said)
+                    .inboxFont(.body)
+                    .foregroundStyle(palette.danger)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("\(Words.askMacName): \(said)")
+                    .accessibilityIdentifier("ask-bubble-failure")
+            }
+        }
+        .id(exchange.outcome == nil ? "pending" : "outcome")
+        .transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+    }
+}

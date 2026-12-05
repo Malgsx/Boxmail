@@ -47,7 +47,8 @@ struct BoxMailApp: App {
                                   onOpenSettings: { settingsState.wrappedValue = true },
                                   opener: NotificationCoordinator.shared.opener,
                                   onHandOffLink: onHandOffLink,
-                                  asker: session.asker)
+                                  asker: session.asker,
+                                  askHistory: session.askHistory)
                         .environment(\.conversationMenuExtras, NotificationCoordinator.shared.menuExtras)
                         // A new service (paired, signed out, turned away) starts the screens over.
                         .id(session.generation)
@@ -118,6 +119,8 @@ struct BoxMailApp: App {
         // (or BOXMAIL_DEMO, BOXMAIL_PAIRING_LINK, BOXMAIL_EPHEMERAL). See LaunchOptions.
         let options = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments,
                                           environment: ProcessInfo.processInfo.environment)
+        // UI tests: -BoxMailResetDrawerOrder starts the drawer in the service's own order.
+        if ProcessInfo.processInfo.arguments.contains("-BoxMailResetDrawerOrder") { DrawerOrder.standard.reset() }
         if let demo = options.demo {
             session.showDemo(demo)
             return

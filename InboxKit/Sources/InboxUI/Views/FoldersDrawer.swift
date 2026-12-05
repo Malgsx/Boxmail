@@ -7,7 +7,12 @@ struct FoldersDrawer: View {
     @Bindable var model: InboxModel
     let onSettings: () -> Void
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var width: CGFloat = 316
+    /// The row being dragged to a new place, while it is.
+    @State private var dragging: DrawerDrag?
+    /// Bumped when a pin changes (PinnedLabels lives in UserDefaults, outside observation).
+    @State private var pinsRevision = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -27,6 +32,33 @@ struct FoldersDrawer: View {
         }
         .accessibilityAddTraits(model.drawerOpen ? .isModal : [])
         .accessibilityAction(.escape) { model.drawerOpen = false }
+        // A drag let go anywhere but on a row of its group still ends.
+        .onDrop(of: [.text], delegate: EndDrop(dragging: $dragging))
+        .onChange(of: model.drawerOpen) { _, open in if !open { dragging = nil } }
+    }
+
+    private var places: [PlaceEntry] { model.drawerOrder.places(model.directory?.places ?? []) }
+    private var accounts: [Account] { model.drawerOrder.accounts(model.directory?.accounts ?? []) }
+
+    /// Moves the dragged (or VoiceOver-moved) row onto another's place, with the rows between
+    /// making room.
+    private func reorder(_ change: () -> Void) {
+        withAnimation(Motion.rows(reduceMotion)) { change() }
+        // A row being dragged has left its place: its new slot shows faintly under the finger.
+        if dragging != nil { dragging?.moved = true }
+    }
+
+    private func movePlace(_ id: String, to target: String) {
+        reorder { model.drawerOrder.move(id, to: target, in: .places, current: places.map(\.place.orderID)) }
+    }
+
+    private func moveAccount(_ id: String, to target: String) {
+        reorder { model.drawerOrder.move(id, to: target, in: .accounts, current: accounts.map(\.id.rawValue)) }
+    }
+
+    private func moveLabel(_ id: String, to target: String, account: Account) {
+        let labels = model.drawerOrder.labels(account.labels, of: account.id)
+        reorder { model.drawerOrder.moveLabel(LabelID(id), to: LabelID(target), labels: labels, of: account.id) }
     }
 
     /// The drawer's surface: glass where the system has it, else the raised fill and its edge.
@@ -42,7 +74,8 @@ struct FoldersDrawer: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.directory?.places ?? []) { entry in
+                    let placeIDs = places.map(\.place.orderID)
+                    ForEach(places) { entry in
                         DrawerRow(isCurrent: model.place == entry.place, count: entry.count.flatMap { $0 > 0 ? $0 : nil }) {
                             GlyphView(glyph: Self.glyph(entry.place))
                         } title: {
@@ -50,9 +83,12 @@ struct FoldersDrawer: View {
                         } action: {
                             Task { await model.select(place: entry.place) }
                         }
+                        .drawerReorder(group: "places", id: entry.place.orderID, siblings: placeIDs, title: entry.name,
+                                       dragging: $dragging, move: movePlace)
                     }
                     heading("Accounts")
-                    ForEach(model.directory?.accounts ?? []) { account in
+                    let accountIDs = accounts.map(\.id.rawValue)
+                    ForEach(accounts) { account in
                         DrawerRow(isCurrent: model.place == .inbox(account.id), count: nil) {
                             AccountChip(letter: account.letter, large: true, account: account.id)
                         } title: {
@@ -65,14 +101,27 @@ struct FoldersDrawer: View {
                         } action: {
                             Task { await model.select(place: .inbox(account.id)) }
                         }
+                        .drawerReorder(group: "accounts", id: account.id.rawValue, siblings: accountIDs, title: account.name,
+                                       dragging: $dragging, move: moveAccount)
                     }
                     if let account = labelsAccount, !account.labels.isEmpty {
                         let section = FoldedFolders.section(account.id)
                         let sectionFolded = model.folded.contains(section)
                         foldHeading(account.name, folded: sectionFolded) { model.toggleFolded(section) }
                         if !sectionFolded {
-                            ForEach(FolderTree.rows(account.labels, collapsed: model.folded.ids)) { row in
+                            let ordered = model.drawerOrder.labels(account.labels, of: account.id)
+                            let parents = DrawerOrder.parents(ordered)
+                            let rows = FolderTree.rows(ordered, collapsed: model.folded.ids)
+                            ForEach(rows) { row in
+                                let parent = parents[row.label.id]
+                                // Folders move among the folders beside them (the same parent).
+                                let siblings = ordered.filter { parents[$0.id] == parent }.map(\.id.rawValue)
                                 folderRow(row, account: account.id)
+                                    .drawerReorder(group: "folders:\(account.id.rawValue):\(parent?.rawValue ?? "")", id: row.label.id.rawValue,
+                                                   siblings: siblings, title: row.title, identifies: false, dragging: $dragging) { id, target in
+                                        moveLabel(id, to: target, account: account)
+                                    }
+
                             }
                         }
                     }
@@ -86,7 +135,7 @@ struct FoldersDrawer: View {
 
     /// The account whose labels show: the one open, else the first that has labels.
     private var labelsAccount: Account? {
-        let accounts = model.directory?.accounts ?? []
+        let accounts = self.accounts
         switch model.place {
         case .inbox(let a), .label(let a, _): return accounts.first { $0.id == a }
         default: return accounts.first { !$0.labels.isEmpty }
@@ -97,6 +146,7 @@ struct FoldersDrawer: View {
     private func folderRow(_ row: FolderTree.Row, account: AccountID) -> some View {
         let place = Place.label(account, row.label.id)
         let current = model.place == place
+        let pinned = pinsRevision >= 0 && PinnedLabels.contains(row.label.id)
         return HStack(spacing: 0) {
             Button {
                 Task { await model.select(place: place) }
@@ -111,6 +161,20 @@ struct FoldersDrawer: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(current ? [.isSelected] : [])
+            .accessibilityIdentifier("drawer-row-\(row.label.id.rawValue)")
+            // Shown at the top of the inbox as a tab: the pin says so, and a tap on it changes it.
+            Button {
+                togglePin(row.label.id)
+            } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(pinned ? palette.muted : palette.faint.opacity(0.55))
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(pinned ? PinnedLabels.unpin : PinnedLabels.pin): \(row.title)")
+            .accessibilityIdentifier("drawer-pin-\(row.label.id.rawValue)")
             if row.hasChildren {
                 Button {
                     model.toggleFolded(row.label.id.rawValue)
@@ -126,16 +190,14 @@ struct FoldersDrawer: View {
             }
         }
         .background(current ? palette.fill : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        // A long press pins the folder as a tab at the top of the inbox, or takes it off.
-        .contextMenu {
-            let pinned = PinnedLabels.contains(row.label.id)
-            Button {
-                PinnedLabels.toggle(row.label.id)
-                Task { await model.reloadList(keepingCount: true) }
-            } label: {
-                Label(pinned ? PinnedLabels.unpin : PinnedLabels.pin, systemImage: pinned ? "pin.slash" : "pin")
-            }
-        }
+    }
+
+    /// Pins the folder as a tab at the top of the inbox, or takes it off. (This was the long
+    /// press menu; the long press now lifts the row to be moved.)
+    private func togglePin(_ label: LabelID) {
+        PinnedLabels.toggle(label)
+        pinsRevision += 1
+        Task { await model.reloadList(keepingCount: true) }
     }
 
     /// A section's heading that folds the whole section.
@@ -243,5 +305,101 @@ struct DrawerRow<Leading: View, Title: View>: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isSelected, .isButton] : [.isButton])
+    }
+}
+
+/// The row being dragged: its group and its id.
+struct DrawerDrag: Equatable {
+    var group: String
+    var id: String
+    /// It has left its place (until then the lift shows the row as it is).
+    var moved = false
+}
+
+extension View {
+    /// A drawer row that a long press lifts and a drag moves within its group (the rows it passes
+    /// make room), with VoiceOver's Move up and Move down doing the same a step at a time. A tap
+    /// still does what the row does; the long press menu, where the row has one, still opens.
+    func drawerReorder(group: String, id: String, siblings: [String], title: String, identifies: Bool = true,
+                       dragging: Binding<DrawerDrag?>, move: @escaping (String, String) -> Void) -> some View {
+        modifier(DrawerReorder(group: group, id: id, siblings: siblings, title: title, identifies: identifies, dragging: dragging, move: move))
+    }
+}
+
+private struct DrawerReorder: ViewModifier {
+    let group: String
+    let id: String
+    let siblings: [String]
+    let title: String
+    /// Names the row for UI tests (off where the row holds several controls: it names its own).
+    let identifies: Bool
+    @Binding var dragging: DrawerDrag?
+    let move: (String, String) -> Void
+
+    private var isDragged: Bool { dragging?.group == group && dragging?.id == id && dragging?.moved == true }
+
+    func body(content: Content) -> some View {
+        if identifies {
+            reorderable(content).accessibilityIdentifier("drawer-row-\(id)")
+        } else {
+            reorderable(content)
+        }
+    }
+
+    private func reorderable(_ content: Content) -> some View {
+        content
+            // Its place stays marked while it's held elsewhere.
+            .opacity(isDragged ? 0.3 : 1)
+            // The system lifts the row itself, on a platter shaped like the row's highlight.
+            .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .onDrag {
+                dragging = DrawerDrag(group: group, id: id)
+                return NSItemProvider(object: "\(group)\n\(id)" as NSString)
+            }
+            .onDrop(of: [.text], delegate: RowDrop(group: group, id: id, dragging: $dragging, move: move))
+            .accessibilityActions {
+                if let above = DrawerOrder.neighbour(of: id, in: siblings, by: -1) {
+                    Button(Words.moveUp) { move(id, above) }
+                }
+                if let below = DrawerOrder.neighbour(of: id, in: siblings, by: 1) {
+                    Button(Words.moveDown) { move(id, below) }
+                }
+            }
+    }
+}
+
+/// A row the dragged one passes over: if they share a group, the dragged one takes its place.
+private struct RowDrop: DropDelegate {
+    let group: String
+    let id: String
+    @Binding var dragging: DrawerDrag?
+    let move: (String, String) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { dragging?.group == group }
+
+    func dropEntered(info: DropInfo) {
+        guard let d = dragging, d.group == group, d.id != id else { return }
+        move(d.id, id)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: dragging?.group == group ? .move : .forbidden)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        return true
+    }
+}
+
+/// Anywhere else in the drawer: the drag ends, the rows stay where they were last moved to.
+private struct EndDrop: DropDelegate {
+    @Binding var dragging: DrawerDrag?
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        return true
     }
 }

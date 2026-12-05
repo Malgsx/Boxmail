@@ -22,6 +22,11 @@ final class AskMac: HTTPTransport, @unchecked Sendable {
     func stream(for request: URLRequest) -> AsyncThrowingStream<StreamPart, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 
+extension AskClient {
+    /// A request with nothing on screen.
+    func send(id: UUID, text: String) async throws { try await send(id: id, text: text, context: nil) }
+}
+
 @Suite struct AskClientTests {
     let base = URL(string: "https://route.tunnel.example")!
     let id = UUID(uuidString: "6f9619ff-8b86-d011-b42d-00c04fc964ff")!
@@ -128,5 +133,70 @@ final class AskMac: HTTPTransport, @unchecked Sendable {
         #expect(model.phase == .answered(try #require(model.request), "Moved 14 emails from Linear to Technology."))
         #expect(reloads == 1)
         #expect(mac.requests.map(\.httpMethod) == ["POST", "GET", "GET", "GET"])
+    }
+
+    // MARK: What's on screen
+
+    private func item(_ account: String, _ conversation: String, from: String = "Linear", subject: String = "ENG-412", unread: Bool = true) -> AskContext.Item {
+        AskContext.Item(account: InboxUI.AccountID(account),
+                        conversation: LiveID.conversation(WireKey(account: WireAccountID(account), id: WireConversationID(conversation))),
+                        from: from, subject: subject, unread: unread)
+    }
+
+    @Test func theScreenGoesAlongWithWireIDs() async throws {
+        let mac = AskMac()
+        let client = AskClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
+        let draft = AskContext.Item(account: InboxUI.AccountID("draft"), conversation: InboxUI.ConversationID("draft\u{1F}d1"),
+                                    from: "To Ana", subject: "Plans", unread: false)
+        let context = AskContext(screen: .list, title: "All inboxes", account: nil, tab: "Other", selected: false,
+                                 items: [item("work", "work:t:1"), item("home", "home:t:2", from: "Ana Duarte", subject: "Saturday?", unread: false), draft])
+        try await client.send(id: id, text: "move the emails on this screen to Technology", context: context)
+        let body = try #require(try JSONSerialization.jsonObject(with: mac.requests[0].httpBody ?? Data()) as? [String: Any])
+        #expect(body["id"] as? String == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
+        let screen = try #require(body["context"] as? [String: Any])
+        #expect(screen["screen"] as? String == "list" && screen["title"] as? String == "All inboxes")
+        #expect(screen["account"] is NSNull, "All inboxes has no account")
+        #expect(screen["tab"] as? String == "Other" && screen["selected"] as? Bool == false)
+        let items = try #require(screen["items"] as? [[String: Any]])
+        #expect(items.count == 2, "a draft isn't a conversation on the Mac")
+        #expect(items[0]["account"] as? String == "work" && items[0]["id"] as? String == "work:t:1")
+        #expect(items[1]["account"] as? String == "home" && items[1]["id"] as? String == "home:t:2")
+        #expect(items[1]["from"] as? String == "Ana Duarte" && items[1]["subject"] as? String == "Saturday?" && items[1]["unread"] as? Bool == false)
+        #expect(Set(items[0].keys) == ["account", "id", "from", "subject", "unread"])
+    }
+
+    @Test func aFolderSendsItsAccountAndTheSelection() throws {
+        let context = AskContext(screen: .list, title: "Receipts", account: InboxUI.AccountID("work"), tab: nil, selected: true, items: [item("work", "work:t:9")])
+        let object = AskClient.contextObject(context)
+        #expect(object["account"] as? String == "work" && object["tab"] is NSNull && object["selected"] as? Bool == true)
+    }
+
+    @Test func noContextNoKey() throws {
+        let body = try AskClient.body(id: id, text: "hello")
+        let object = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(object["context"] == nil)
+    }
+
+    @Test func aContextIsCutToTheMacsEightKilobytes() throws {
+        let long = String(repeating: "x", count: 80)
+        let many = (0..<25).map { item("work", "work:t:\(String(repeating: "9", count: 200))-\($0)", from: String(repeating: "f", count: 60), subject: long) }
+        let context = AskContext(screen: .list, title: "All inboxes", account: nil, tab: "Important", selected: false, items: many)
+        let full = try JSONSerialization.data(withJSONObject: AskClient.contextObject(context), options: AskClient.jsonOptions)
+        #expect(full.count > AskContext.maxBytes)
+        let fitted = try #require(try AskClient.fittedContext(context))
+        let data = try JSONSerialization.data(withJSONObject: fitted, options: AskClient.jsonOptions)
+        #expect(data.count <= AskContext.maxBytes)
+        let items = try #require(fitted["items"] as? [[String: Any]])
+        #expect(items.count < 25 && items.count > 10)
+        #expect(items.last?["id"] as? String == "work:t:\(String(repeating: "9", count: 200))-\(items.count - 1)", "items go from the end")
+    }
+
+    @Test func aRefusedContextIsItsOwnError() async throws {
+        let mac = AskMac()
+        mac.replies = [(400, #"{"error":"context"}"#)]
+        let client = AskClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
+        await #expect(throws: AskError.context) { try await client.send(id: id, text: "hello") }
+        mac.replies = [(400, #"{"error":"text"}"#)]
+        await #expect(throws: AskError.invalidText) { try await client.send(id: id, text: "hello") }
     }
 }

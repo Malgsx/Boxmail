@@ -42,9 +42,7 @@ struct ThreadBubble: View {
                 .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(mine ? palette.accent : palette.fill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .bubbleSurface(mine: mine, palette: palette)
                 .contextMenu {
                     Button(action: showFull) { Label("Show full message", systemImage: "doc.plaintext") }
                 }
@@ -80,10 +78,27 @@ struct ThreadBubble: View {
                 .foregroundStyle(palette.faint)
                 .padding(.horizontal, 12)
         }
-        .frame(maxWidth: 560, alignment: mine ? .trailing : .leading)
-        .padding(mine ? .leading : .trailing, 44)
-        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .bubbleRow(mine: mine)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(mine ? "Me" : message.displayName), \(clock.fullDate(message.date)): \(text)")
+    }
+}
+
+/// The thread's bubble, shared by the mail thread and the Ask window: the person's own on the
+/// accent, everyone else's on the fill.
+extension View {
+    func bubbleSurface(mine: Bool, palette: Palette) -> some View {
+        self
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(mine ? palette.accent : palette.fill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    /// A bubble's line: to the right for the person's own, the left for others, never full width.
+    func bubbleRow(mine: Bool) -> some View {
+        self
+            .frame(maxWidth: 560, alignment: mine ? .trailing : .leading)
+            .padding(mine ? .leading : .trailing, 44)
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 }

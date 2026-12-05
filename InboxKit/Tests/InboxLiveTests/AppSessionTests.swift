@@ -6,10 +6,22 @@ import InboxUI
 @testable import InboxLive
 
 @MainActor
+// The Ask history in memory: tests never touch the real file in Application Support.
 private func makeSession(stores: AuthStores = .inMemory(), auth: FakeAuthHTTP = FakeAuthHTTP(),
-                         mac: FakeMac = FakeMac { name, command, _ in standard(name, command) }) -> AppSession {
+                         mac: FakeMac = FakeMac { name, command, _ in standard(name, command) },
+                         askHistory: AskHistoryStore = .inMemory(),
+                         drawerOrder: DrawerOrder = testDrawerOrder()) -> AppSession {
     AppSession(stores: stores, deviceName: "Test iPhone", authHTTP: auth, transport: { _ in mac },
-               options: .init(coalesce: .zero, reconnect: ReconnectPolicy(initialDelay: 0.01, maxDelay: 0.02, idleTimeout: 5)))
+               options: .init(coalesce: .zero, reconnect: ReconnectPolicy(initialDelay: 0.01, maxDelay: 0.02, idleTimeout: 5)),
+               askHistory: askHistory, drawerOrder: drawerOrder)
+}
+
+/// The drawer's order in its own defaults: tests never touch the runner's own.
+@MainActor
+private func testDrawerOrder() -> DrawerOrder {
+    let name = "drawer-order-\(UUID().uuidString.lowercased())"
+    UserDefaults().removePersistentDomain(forName: name)
+    return DrawerOrder(defaults: UserDefaults(suiteName: name)!)
 }
 
 @MainActor
@@ -120,4 +132,49 @@ private func makeSession(stores: AuthStores = .inMemory(), auth: FakeAuthHTTP = 
     #expect(session.phase == .demo)
     #expect(session.service is DemoMailService)
     #expect(await session.pair(link: loopbackLink) == "This build is showing the demo mail.")
+}
+
+@MainActor
+@Test func signingOutOrForgettingTheMacClearsTheAskHistory() async throws {
+    let history = AskHistoryStore.inMemory()
+    let kept = AskExchange(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c1")!, request: "move them", asked: Date(),
+                           outcome: .answered("Moved."), finished: Date())
+    let session = makeSession(askHistory: history)
+    await session.restore()
+    #expect(await session.pair(link: loopbackLink) == nil)
+    #expect(session.askHistory === history && session.asker is AskClient)
+    history.save([kept])
+    _ = await session.signOut()
+    #expect(history.load().isEmpty)
+
+    #expect(await session.pair(link: loopbackLink) == nil)
+    history.save([kept])
+    await session.forgetThisMac()
+    #expect(history.load().isEmpty)
+}
+
+@MainActor
+@Test func theDemoStartsWithNoAskHistory() async {
+    let history = AskHistoryStore.inMemory()
+    history.save([AskExchange(id: UUID(uuidString: "00000000-0000-0000-0000-0000000000c2")!, request: "kept", asked: Date())])
+    let session = makeSession(askHistory: history)
+    session.showDemo(.ask)
+    #expect(session.askHistory !== history && session.askHistory.load().isEmpty)
+    #expect(session.asker is DemoAsker)
+}
+
+@MainActor
+@Test func signingOutOrForgettingTheMacResetsTheDrawerOrder() async throws {
+    let order = testDrawerOrder()
+    let session = makeSession(drawerOrder: order)
+    await session.restore()
+    #expect(await session.pair(link: loopbackLink) == nil)
+    order.move("work", to: "home", in: .accounts, current: ["home", "work"])
+    #expect(order.saved(.accounts) == ["work", "home"])
+    _ = await session.signOut()
+    #expect(order.saved(.accounts).isEmpty)
+    #expect(await session.pair(link: loopbackLink) == nil)
+    order.move("work", to: "home", in: .accounts, current: ["home", "work"])
+    await session.forgetThisMac()
+    #expect(order.saved(.accounts).isEmpty)
 }

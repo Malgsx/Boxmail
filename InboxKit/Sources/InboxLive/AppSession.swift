@@ -64,6 +64,9 @@ public final class AppSession {
     public private(set) var push: PushClient?
     /// The ask box's way to the paired Mac's agent (the demo's own in the demo); nil on Connect.
     public private(set) var asker: (any MacAsker)?
+    /// Where the Ask window's exchanges are kept: on this iPhone while paired, in memory (empty
+    /// at each start) in the demo. Signing out and forgetting the Mac clear it.
+    public private(set) var askHistory: AskHistoryStore
 
     @ObservationIgnored private let stores: AuthStores
     @ObservationIgnored private let authHTTP: any AuthHTTPClient
@@ -71,6 +74,9 @@ public final class AppSession {
     @ObservationIgnored private let options: LiveMailService.Options
     @ObservationIgnored private var manager: SessionManager?
     @ObservationIgnored private var busy = false
+    @ObservationIgnored private let savedAskHistory: AskHistoryStore
+    /// The drawer's dragged order, reset with the pairing.
+    @ObservationIgnored private let drawerOrder: DrawerOrder
 
     /// - Parameters:
     ///   - stores: `.keychain(service:)` in the app.
@@ -79,7 +85,12 @@ public final class AppSession {
     public init(stores: AuthStores, deviceName: String,
                 authHTTP: any AuthHTTPClient = URLSessionAuthHTTPClient(),
                 transport: @escaping @Sendable (AuthEndpoint) -> any HTTPTransport = { URLSessionTransport(session: LiveTransport.urlSession(for: $0)) },
-                options: LiveMailService.Options = LiveMailService.Options()) {
+                options: LiveMailService.Options = LiveMailService.Options(),
+                askHistory: AskHistoryStore = .standard,
+                drawerOrder: DrawerOrder = .standard) {
+        self.drawerOrder = drawerOrder
+        self.savedAskHistory = askHistory
+        self.askHistory = askHistory
         self.stores = stores
         self.deviceName = deviceName
         self.authHTTP = authHTTP
@@ -92,6 +103,7 @@ public final class AppSession {
         let demo = DemoMailService(options: .init(scenario: scenario))
         replace(with: demo, phase: .demo)
         asker = DemoAsker(service: demo)
+        askHistory = .inMemory()
         macName = "Mac Studio"
     }
 
@@ -141,6 +153,7 @@ public final class AppSession {
         replace(with: live, phase: .mail)
         push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
         asker = AskClient(baseURL: endpoint.baseURL, auth: auth, transport: transport(endpoint))
+        askHistory = savedAskHistory
         let generation = self.generation
         Task { [weak self] in
             await live.start()
@@ -165,6 +178,8 @@ public final class AppSession {
     /// with why.
     private func admissionLost() {
         guard phase == .mail else { return }
+        savedAskHistory.clear()
+        drawerOrder.reset()
         notice = LiveMap.pairAgain
         macName = nil
         macAddress = nil
@@ -243,6 +258,8 @@ public final class AppSession {
     public func signOut() async -> String? {
         guard phase == .mail || phase == .connect, let manager = makeManager() else { return nil }
         if let live = service as? LiveMailService { await live.close() }
+        savedAskHistory.clear()
+        drawerOrder.reset()
         var said: String?
         do {
             try await manager.signOut()
@@ -266,6 +283,8 @@ public final class AppSession {
         // the session still works (a Mac that's gone doesn't answer, and that's fine).
         try? await push?.unregister()
         if let live = service as? LiveMailService { await live.close() }
+        savedAskHistory.clear()
+        drawerOrder.reset()
         await forgetLocally()
         notice = nil
         macName = nil

@@ -7,6 +7,7 @@ actor ScriptedAsker: MacAsker {
     var sendError: (any Error)?
     var statuses: [Result<AskStatus, any Error>]
     private(set) var sent: [(UUID, String)] = []
+    private(set) var contexts: [AskContext?] = []
     private(set) var looks = 0
 
     init(sendError: (any Error)? = nil, statuses: [Result<AskStatus, any Error>]) {
@@ -14,8 +15,9 @@ actor ScriptedAsker: MacAsker {
         self.statuses = statuses
     }
 
-    func send(id: UUID, text: String) async throws {
+    func send(id: UUID, text: String, context: AskContext?) async throws {
         sent.append((id, text))
+        contexts.append(context)
         if let sendError { throw sendError }
     }
 
@@ -186,16 +188,22 @@ final class Reloads {
         #expect(m.phase == .working(try #require(m.request)), "the request is still open, to follow when the screen is back")
     }
 
-    @Test func dismissingStopsFollowingAndFreesTheBar() async throws {
-        let asker = ScriptedAsker(statuses: [.success(.init(state: .working))])
+    @Test func dismissingARunningRequestMinimizesItAndKeepsFollowing() async throws {
+        let asker = ScriptedAsker(statuses: [.success(.init(state: .working)), .success(.init(state: .working)),
+                                             .success(.init(state: .done, answer: "Done it."))])
         let m = model(asker, timeout: .seconds(60))
         await m.submit("hello")
-        let task = Task { await m.follow() }
-        #expect(await asker.waitForLooks(2))
+        #expect(m.showsCard)
         m.dismiss()
-        await task.value
-        #expect(m.phase == .idle && !m.isRunning)
-        #expect(await m.submit("again"))
+        #expect(m.card == .minimized && m.isRunning && m.showsMinimized && !m.showsCard)
+        await m.follow()
+        #expect(m.phase == .answered(try #require(m.request), "Done it."))
+        #expect(m.unseen, "an answer that came while minimized isn't marked")
+        m.expand()
+        #expect(m.showsCard && !m.unseen)
+        // Finished, the × puts it away; the history stays.
+        m.dismiss()
+        #expect(m.phase == .idle && m.card == .hidden && m.history.count == 1)
     }
 }
 
@@ -208,7 +216,7 @@ final class Reloads {
         #expect(linear.map(\.messageCount).reduce(0, +) == 14)
         let asker = DemoAsker(service: s, waiting: .milliseconds(20), working: .milliseconds(20))
         let id = UUID()
-        try await asker.send(id: id, text: "move all my Linear emails to the Technology folder")
+        try await asker.send(id: id, text: "move all my Linear emails to the Technology folder", context: nil)
         #expect(try await asker.status(id: id).state == .waiting)
         try await Task.sleep(for: .milliseconds(25))
         #expect(try await asker.status(id: id).state == .working)
@@ -223,5 +231,23 @@ final class Reloads {
         let tech = try await s.listPage(place: .label(DemoData.work, DemoData.technology), tab: nil, after: nil, limit: 50).rows
         #expect(tech.filter { $0.senders == "Linear" }.count == 3)
         await #expect(throws: AskError.expired) { _ = try await asker.status(id: UUID()) }
+    }
+
+    @Test func theDemoMacMovesTheConversationsOnScreen() async throws {
+        let s = demo(.ask)
+        let rows = try await s.listPage(place: .allInboxes, tab: .important, after: nil, limit: 50).rows
+        let shown = Array(rows.prefix(8))
+        let context = AskContext(screen: .list, title: "All inboxes", account: nil, tab: "Important", selected: false,
+                                 items: shown.map(AskContext.Item.init))
+        let work = shown.filter { $0.accountID == DemoData.work }
+        let answer = await s.carryOut("move the emails on this screen to Technology", context: context)
+        #expect(answer == "Moved \(work.count) conversations on this screen to Technology. \(shown.count - work.count) are in accounts without a Technology folder, so they stayed.")
+        let after = try await s.listPage(place: .allInboxes, tab: .important, after: nil, limit: 50).rows
+        #expect(!after.contains { row in work.contains { $0.id == row.id } })
+        #expect(shown.filter { $0.accountID != DemoData.work }.allSatisfy { row in after.contains { $0.id == row.id } })
+        let tech = try await s.listPage(place: .label(DemoData.work, DemoData.technology), tab: nil, after: nil, limit: 50).rows
+        #expect(Set(tech.map(\.id)) == Set(work.map(\.id)))
+        // Without a screen, it's the Linear request as before.
+        #expect(await s.carryOut("move the emails on this screen to Technology", context: nil) == "The demo's Mac only knows how to move Linear mail.")
     }
 }
