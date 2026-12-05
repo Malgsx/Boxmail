@@ -254,7 +254,8 @@ final class NotificationCoordinator: NSObject {
     /// A tap: the conversation (marked read as it opens), or for a summary its account's inbox.
     fileprivate func opened(_ target: PushPayload.Target?, account: String?, reply: Bool) async {
         if let target {
-            opener.open(.conversation(PushLink.conversationID(target), account: PushLink.accountID(target), reply: reply))
+            opener.open(.conversation(PushLink.conversationID(target), account: PushLink.accountID(target), reply: reply,
+                                      message: PushLink.messageID(target)))
         } else if let account {
             opener.open(.place(.inbox(InboxUI.AccountID(account))))
         } else {

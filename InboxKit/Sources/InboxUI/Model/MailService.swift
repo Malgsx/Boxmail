@@ -41,9 +41,14 @@ public protocol MailService: Sendable {
     func undoSend(_ id: OutgoingID) async throws -> Draft
     /// Change notices for as long as the stream is held.
     func changes() async -> AsyncStream<MailChange>
+    /// Where a message is now: the conversation it's in, when `dead` no longer opens (its mail
+    /// was merged into another thread). Nil when it can't be found.
+    func locate(message: MessageID, account: AccountID, notIn dead: ConversationID) async throws -> ConversationID?
 }
 
 public extension MailService {
+    func locate(message: MessageID, account: AccountID, notIn dead: ConversationID) async throws -> ConversationID? { nil }
+
     func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken {
         throw MailError(Words.cantMove)
     }

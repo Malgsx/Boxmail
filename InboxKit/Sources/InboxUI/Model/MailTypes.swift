@@ -483,6 +483,8 @@ public enum MailChange: Sendable, Hashable {
 public struct MailError: Error, Sendable, Hashable, LocalizedError {
     public var message: String
     public init(_ message: String) { self.message = message }
+    /// "That conversation isn't here anymore": the id doesn't open (gone, or merged elsewhere).
+    public static let gone = MailError(Words.targetGone)
     public var errorDescription: String? { message }
 }
 

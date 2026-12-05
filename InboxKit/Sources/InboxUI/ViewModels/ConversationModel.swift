@@ -4,7 +4,15 @@ import Observation
 /// One open conversation: its messages, which are unfolded, and its actions.
 @MainActor @Observable
 public final class ConversationModel {
-    public let id: ConversationID
+    /// The conversation's id. It can change while it's open: a reply that first landed in a
+    /// short-lived thread is merged into the real one, and the id followed there.
+    public private(set) var id: ConversationID
+    /// A message known to be in it (the notification's), to find it by when its id no longer
+    /// opens; and its account.
+    @ObservationIgnored var lookingFor: MessageID?
+    @ObservationIgnored var accountHint: AccountID?
+    /// How long before the last look for a moved conversation.
+    @ObservationIgnored var followRetry: Duration = .seconds(1)
     public private(set) var conversation: Conversation?
     public private(set) var state: LoadState = .loading
     public private(set) var unfolded: Set<MessageID> = []
@@ -39,8 +47,11 @@ public final class ConversationModel {
     @ObservationIgnored private let clock = ContinuousClock()
 
     init(id: ConversationID, service: any MailService, parent: InboxModel?,
-         receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(5), receiptBackoff: Duration = .seconds(15)) {
+         receipts: (any ReceiptSource)? = nil, receiptInterval: Duration = .seconds(5), receiptBackoff: Duration = .seconds(15),
+         message: MessageID? = nil, account: AccountID? = nil) {
         self.id = id
+        self.lookingFor = message
+        self.accountHint = account
         self.service = service
         self.parent = parent
         self.receiptSource = receipts
@@ -124,7 +135,13 @@ public final class ConversationModel {
         var ok = false
         repeat {
             receiptsAgain = false
-            if let list = try? await receiptSource.receipts(for: id) {
+            let asked = id
+            if let list = try? await receiptSource.receipts(for: asked) {
+                // The conversation was followed elsewhere meanwhile: read again for where it is now.
+                if asked != id {
+                    receiptsAgain = true
+                    continue
+                }
                 let fresh = Dictionary(list.map { ($0.message, $0) }, uniquingKeysWith: { $1 })
                 if fresh != receipts { receipts = fresh }
                 receiptFailures = 0
@@ -164,18 +181,62 @@ public final class ConversationModel {
         }
     }
 
+    /// Reads the conversation. When its id no longer opens (its mail was merged into another
+    /// thread), the message it's known by is followed to where it is now, with one more look after
+    /// a moment; only then does it say the conversation isn't here. Try again does all of it again.
     public func load() async {
+        if state != .loaded && conversation == nil { state = .loading }
         do {
-            let c = try await service.conversation(id)
-            if unreadAtOpen == nil { unreadAtOpen = Set(c.messages.filter(\.unread).map(\.id)) }
-            conversation = c
-            state = .loaded
-            settleOutgoing()
-            // Alongside, not before: marking it read doesn't wait on the receipts.
-            if receiptSource != nil { Task { await refreshReceipts() } }
+            take(try await service.conversation(id))
+        } catch let error as MailError where error == .gone {
+            if await followMoved() { return }
+            if conversation == nil { state = .failed(InboxModel.sentence(error)) }
         } catch {
             if conversation == nil { state = .failed(InboxModel.sentence(error)) }
         }
+    }
+
+    /// The conversation as read. An answer for another id (the Mac followed the mail to where it
+    /// is now) is adopted: the screen, marking read and the receipts go by that id from here on.
+    private func take(_ c: Conversation) {
+        if c.id != id { adopt(c.id) }
+        if unreadAtOpen == nil { unreadAtOpen = Set(c.messages.filter(\.unread).map(\.id)) }
+        conversation = c
+        state = .loaded
+        settleOutgoing()
+        // Alongside, not before: marking it read doesn't wait on the receipts.
+        if receiptSource != nil { Task { await refreshReceipts() } }
+    }
+
+    func adopt(_ newID: ConversationID) {
+        guard newID != id else { return }
+        id = newID
+        receipts = [:]
+    }
+
+    /// Finds where the conversation's mail went: by the message it's known by (the newest one
+    /// shown, or the notification's), now and once more after `followRetry`. True when found.
+    private func followMoved() async -> Bool {
+        guard let message = lookingFor ?? conversation?.messages.last(where: { !$0.id.rawValue.hasPrefix("outgoing:") })?.id,
+              let account = conversation?.accountID ?? accountHint else { return false }
+        for attempt in 0..<2 {
+            if attempt == 1 {
+                try? await Task.sleep(for: followRetry)
+                if Task.isCancelled { return false }
+                // The Mac may have caught up: the same id first, then the search again.
+                if let c = try? await service.conversation(id) {
+                    take(c)
+                    return true
+                }
+            }
+            if let moved = try? await service.locate(message: message, account: account, notIn: id), moved != id,
+               let c = try? await service.conversation(moved) {
+                adopt(moved)
+                take(c)
+                return true
+            }
+        }
+        return false
     }
 
     /// The messages as they stood when opened (unread as it was then).

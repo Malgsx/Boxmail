@@ -15,9 +15,13 @@ public struct ReaderPage: Sendable, Hashable, Decodable {
     public var total: Int
     public var messages: [ReaderMessage]
     public var next: String?
+    /// The key that was asked for, when the Mac followed it to where the mail is now (`key`):
+    /// a reply that landed in a short-lived thread and was merged. Absent otherwise.
+    public var movedFrom: ConversationKey?
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: AnyKey.self)
+        movedFrom = try c.opt("moved_from")
         earlier = try c.opt("earlier")
         failure = try c.opt("failure")
         failed = try c.get("failed", 0)

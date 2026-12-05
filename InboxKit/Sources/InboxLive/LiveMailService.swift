@@ -537,6 +537,8 @@ public actor LiveMailService: MailService {
     private func readPages(_ key: WireKey) async throws -> (ReaderPage, [ReaderMessage], [WireMessageID: String]) {
         var page = try await client.reader(key)
         let first = page
+        // The rest of a long conversation is read where the first page says it is now.
+        let key = first.key
         var messages = page.messages
         var cursors: [WireMessageID: String] = [:]
         var pages = 1
@@ -588,6 +590,44 @@ public actor LiveMailService: MailService {
         }
         return out
     }
+
+    /// The conversation an open answered with: the key asked for, or where its mail is now when
+    /// the Mac says so (a reply that landed in a short-lived thread and was merged). The one
+    /// place to read the Mac's answer for it.
+    /// The Mac answers an old key with the page of the conversation the mail is in now (its
+    /// `key`, with `moved_from` naming the old one); `key` is authoritative either way.
+    static func current(asked: WireKey, page: ReaderPage) -> WireKey {
+        page.key
+    }
+
+    /// Where a message is now, for a conversation id that no longer opens: the newest arrivals
+    /// first (they pair messages with conversations), then the newest conversations of its
+    /// account, read for the message.
+    public func locate(message: InboxUI.MessageID, account: InboxUI.AccountID, notIn dead: InboxUI.ConversationID) async throws -> InboxUI.ConversationID? {
+        try await guarded {
+            let wanted = LiveID.message(message)
+            let deadKey = LiveID.key(dead)
+            if let last = try? await client.newMail(after: 0, limit: 1).last,
+               let page = try? await client.newMail(after: max(0, last - Self.locateArrivals), limit: Int(Self.locateArrivals)),
+               let hit = page.items.last(where: { $0.message == wanted }), hit.key != deadKey {
+                return LiveID.conversation(hit.key)
+            }
+            let directory = try await currentDirectory()
+            let rows = (try? await viewPage(place: .allMail, tab: nil, cursor: nil, limit: 20, directory: directory).rows) ?? []
+            let candidates = rows.compactMap { LiveID.key($0.id) }
+                .filter { $0.account == LiveID.account(account) && $0 != deadKey }
+                .prefix(Self.locateReads)
+            for key in candidates {
+                guard let page = try? await client.reader(key) else { continue }
+                if page.messages.contains(where: { $0.id == wanted }) { return LiveID.conversation(Self.current(asked: key, page: page)) }
+            }
+            return nil
+        }
+    }
+
+    /// How many of the newest arrivals, and how many conversations, `locate` looks through.
+    static let locateArrivals: Int64 = 300
+    static let locateReads = 8
 
     /// Whether some message here may have HTML not yet asked for.
     private func missingHTML(_ messages: [ReaderMessage]) -> Bool {
@@ -649,15 +689,29 @@ public actor LiveMailService: MailService {
                 shown[id] = seen
             }
             revision = max(revision, page.revision)
-            fetchAhead(id, key: key, messages: messages)
+            // The Mac may answer with the conversation where the mail is now: that key is used
+            // from here on (the screens adopt the answer's id).
+            let liveKey = Self.current(asked: key, page: page)
+            let liveID = LiveID.conversation(liveKey)
+            var answered = page
+            if liveKey != key {
+                answered.key = liveKey
+                open = liveID
+                // Where it was listed carries over: actions go by the current key from here on.
+                if shown[liveID] == nil, let seen = shown[id] {
+                    shown[liveID] = Shown(key: liveKey, scope: seen.scope, revision: max(seen.revision, page.revision), view: seen.view)
+                }
+                if let task = hydrating[id] { hydrating[id] = nil; hydrating[liveID] = hydrating[liveID] ?? task }
+            }
+            fetchAhead(liveID, key: liveKey, messages: messages)
             let bodies: [WireMessageID: HtmlBody]
             if reload, missingHTML(messages) {
                 bodies = cachedHTML(messages)
-                Task { [weak self] in await self?.fetchHTMLThenTell(id, key: key, messages: messages, cursors: cursors) }
+                Task { [weak self] in await self?.fetchHTMLThenTell(liveID, key: liveKey, messages: messages, cursors: cursors) }
             } else {
-                bodies = await htmlBodies(key, messages: messages, cursors: cursors)
+                bodies = await htmlBodies(liveKey, messages: messages, cursors: cursors)
             }
-            return LiveMap.conversation(page, messages: messages, account: account(key.account),
+            return LiveMap.conversation(answered, messages: messages, account: account(liveKey.account),
                                         failures: bodyFailures, offline: offline, bodies: bodies)
         }
     }

@@ -421,6 +421,36 @@ public actor DemoMailService: MailService {
         return answer
     }
 
+    /// Where a message is now (the demo looks through every conversation).
+    public func locate(message: MessageID, account: AccountID, notIn dead: ConversationID) async throws -> ConversationID? {
+        await pause()
+        return convs.first { $0.id != dead && $0.account == account && $0.messages.contains { $0.id == message } }?.id
+    }
+
+    /// Merges one conversation's messages into another, as a provider's threading does when a
+    /// reply first lands in a thread of its own (tests): the first id no longer opens.
+    public func merge(_ from: ConversationID, into: ConversationID) {
+        guard let i = convs.firstIndex(where: { $0.id == from }), let j = convs.firstIndex(where: { $0.id == into }) else { return }
+        convs[j].messages += convs[i].messages
+        convs[j].messages.sort { $0.date < $1.date }
+        convs.remove(at: i)
+        emit(.list)
+        emit(.conversation(from))
+        emit(.conversation(into))
+    }
+
+    /// A reply arriving in a thread of its own (tests): a new conversation with one message.
+    @discardableResult
+    public func arriveAlone(account: AccountID, subject: String, from: String, text: String) -> (ConversationID, MessageID) {
+        let cid = ConversationID(nextID("c-solo"))
+        let mid = MessageID(cid.rawValue + ".1")
+        let m = Message(id: mid, fromName: from, fromAddress: "\(from.lowercased().split(separator: " ").first ?? "x")@cloudbox.example",
+                        toLine: "to me", date: options.now(), unread: true, preview: text, body: .text(text))
+        convs.insert(DemoConversation(id: cid, account: account, subject: subject, senders: from, messages: [m], split: .important), at: 0)
+        emit(.list)
+        return (cid, mid)
+    }
+
     public func undo(_ token: UndoToken) async throws {
         await pause()
         guard let record = undos.removeValue(forKey: token) else { throw MailError("There's nothing to undo.") }

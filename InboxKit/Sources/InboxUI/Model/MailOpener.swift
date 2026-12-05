@@ -7,8 +7,9 @@ import Observation
 @MainActor @Observable
 public final class MailOpener {
     public enum Request: Equatable, Sendable {
-        /// A conversation of an account; `reply` also starts a reply to it.
-        case conversation(ConversationID, account: AccountID, reply: Bool)
+        /// A conversation of an account; `reply` also starts a reply to it. `message`: one of its
+        /// messages (a notification's), to find it by if the id no longer opens.
+        case conversation(ConversationID, account: AccountID, reply: Bool, message: MessageID? = nil)
         case place(Place)
     }
 
@@ -52,7 +53,7 @@ extension InboxModel {
             searching = false
             drawerOpen = false
             await select(place: place)
-        case .conversation(let id, let account, let reply):
+        case .conversation(let id, let account, let reply, let message):
             if directory == nil { await reloadDirectory() }
             let known = directory?.accounts.first { $0.id == account }
             let row = rows.first { $0.id == id } ?? ListRow(
@@ -61,8 +62,9 @@ extension InboxModel {
                 readOnly: known?.readOnly ?? true)
             searching = false
             drawerOpen = false
-            await open(row)
-            if reply, known?.canSend ?? true { await self.reply(to: id) }
+            await open(row, message: message)
+            // A reply goes to where the conversation is now.
+            if reply, known?.canSend ?? true, conversation?.state == .loaded { await self.reply(to: conversation?.id ?? id) }
         }
     }
 }

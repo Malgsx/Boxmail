@@ -405,7 +405,7 @@ public final class InboxModel {
 
     // MARK: Acting on rows
 
-    public func open(_ row: ListRow) async {
+    public func open(_ row: ListRow, message: MessageID? = nil) async {
         cancelSelection()
         if let d = row.draftID {
             await openDraft(d)
@@ -413,11 +413,17 @@ public final class InboxModel {
         }
         searching = false
         let model = ConversationModel(id: row.id, service: service, parent: self,
-                                      receipts: receiptSource, receiptInterval: receiptInterval, receiptBackoff: receiptBackoff)
+                                      receipts: receiptSource, receiptInterval: receiptInterval, receiptBackoff: receiptBackoff,
+                                      message: message, account: row.accountID)
+        model.followRetry = followRetry
         conversation = model
         await model.load()
-        if row.unread && !row.readOnly { await setRead(row.id, read: true) }
+        // Marked read where it is now (its id may have been followed to another thread).
+        if row.unread && !row.readOnly && model.state == .loaded { await setRead(model.id, read: true) }
     }
+
+    /// How long before the last look for a conversation that moved (tests shorten it).
+    @ObservationIgnored var followRetry: Duration = .seconds(1)
 
     public func closeConversation() {
         conversation = nil

@@ -126,6 +126,12 @@ public enum PushLink {
         InboxUI.AccountID(target.account)
     }
 
+    /// The notification's message, as the screens name it: what a conversation that moved is
+    /// found by. Nil for an older notifier's payload.
+    public static func messageID(_ target: PushPayload.Target) -> InboxUI.MessageID? {
+        target.message.map { LiveID.message(WireMessageID($0)) }
+    }
+
     /// The conversation's account and id on the Mac, from the screens' id (nil for a draft row).
     public static func target(_ id: InboxUI.ConversationID) -> PushPayload.Target? {
         LiveID.key(id).map { PushPayload.Target(account: $0.account.rawValue, conversation: $0.id.rawValue) }

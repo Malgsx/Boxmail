@@ -10,11 +10,30 @@ actor TimedService: MailService {
     var listDelay: Duration = .zero
     var sendDelay: Duration = .zero
     var sendFails = false
+    /// What `locate` answers, in turn (nil entries: not found); none: the demo's own answer.
+    var locateScript: [ConversationID?]?
+    private(set) var locateCalls = 0
+    /// Conversations the "Mac" answers for with another (where their mail is now).
+    var redirect: [ConversationID: ConversationID] = [:]
     private(set) var listCalls = 0
     private(set) var listsAtOnce = 0
     private var listsOut = 0
 
     init(_ inner: DemoMailService) { self.inner = inner }
+
+    func script(locate: [ConversationID?]) { locateScript = locate }
+    func redirect(_ from: ConversationID, to: ConversationID) { redirect[from] = to }
+
+    func locate(message: MessageID, account: AccountID, notIn dead: ConversationID) async throws -> ConversationID? {
+        locateCalls += 1
+        if var script = locateScript, !script.isEmpty {
+            let next = script.removeFirst()
+            locateScript = script
+            return next
+        }
+        if locateScript != nil { return nil }
+        return try await inner.locate(message: message, account: account, notIn: dead)
+    }
 
     func set(directory: Duration? = nil, list: Duration? = nil, send: Duration? = nil, sendFails: Bool? = nil) {
         if let directory { directoryDelay = directory }
@@ -36,7 +55,7 @@ actor TimedService: MailService {
         if listDelay > .zero { try? await Task.sleep(for: listDelay) }
         return try await inner.listPage(place: place, tab: tab, after: cursor, limit: limit)
     }
-    func conversation(_ id: ConversationID) async throws -> Conversation { try await inner.conversation(id) }
+    func conversation(_ id: ConversationID) async throws -> Conversation { try await inner.conversation(redirect[id] ?? id) }
     func reloadBody(_ message: MessageID, in conversation: ConversationID) async throws -> MessageBody { try await inner.reloadBody(message, in: conversation) }
     func setRead(_ ids: [ConversationID], read: Bool) async throws { try await inner.setRead(ids, read: read) }
     func setStarred(_ id: ConversationID, starred: Bool) async throws { try await inner.setStarred(id, starred: starred) }
