@@ -15,11 +15,13 @@ struct CameraCodeScanner: CodeScanner {
 private struct CameraScannerView: View {
     let onCode: @MainActor (String) -> Void
     private let accessState: State<AVAuthorizationStatus>
+    private let setupFailedState: State<Bool>
     private var access: AVAuthorizationStatus { accessState.wrappedValue }
 
     init(onCode: @escaping @MainActor (String) -> Void) {
         self.onCode = onCode
         accessState = State(initialValue: AVCaptureDevice.authorizationStatus(for: .video))
+        setupFailedState = State(initialValue: false)
     }
 
     var body: some View {
@@ -29,12 +31,18 @@ private struct CameraScannerView: View {
             } else {
                 switch access {
                 case .authorized:
-                    CameraPreview(onCode: onCode)
+                    if setupFailedState.wrappedValue {
+                        note("The camera couldn't be started. Paste a link instead.", settings: false)
+                    } else {
+                        CameraPreview(onCode: onCode, onFailure: { setupFailedState.wrappedValue = true })
+                    }
                 case .notDetermined:
                     Color.clear.task {
                         let granted = await AVCaptureDevice.requestAccess(for: .video)
                         accessState.wrappedValue = granted ? .authorized : .denied
                     }
+                case .restricted:
+                    note("Camera access is restricted on this device. Paste a link instead.", settings: false)
                 default:
                     note("\(AppIdentity.displayName) isn't allowed to use the camera. Turn it on in Settings, or paste a link instead.", settings: true)
                 }
@@ -66,6 +74,7 @@ private struct CameraScannerView: View {
 /// The live picture, filling the well.
 private struct CameraPreview: UIViewRepresentable {
     let onCode: @MainActor (String) -> Void
+    let onFailure: @MainActor () -> Void
 
     func makeCoordinator() -> ScannerSession { ScannerSession() }
 
@@ -74,12 +83,14 @@ private struct CameraPreview: UIViewRepresentable {
         view.previewLayer.videoGravity = .resizeAspectFill
         view.previewLayer.session = context.coordinator.session
         context.coordinator.onCode = onCode
+        context.coordinator.onFailure = onFailure
         context.coordinator.start()
         return view
     }
 
     func updateUIView(_ view: PreviewView, context: Context) {
         context.coordinator.onCode = onCode
+        context.coordinator.onFailure = onFailure
     }
 
     static func dismantleUIView(_ view: PreviewView, coordinator: ScannerSession) {
@@ -89,13 +100,11 @@ private struct CameraPreview: UIViewRepresentable {
 
 private final class PreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-    // swiftlint:disable:next force_cast
     var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
 }
 
 /// The capture session, configured and run on its own queue; codes are delivered on the main
-/// queue. A code is passed on once, and again only after a few seconds (a person holding the
-/// phone still over a code that was refused can try it again).
+/// queue. Each distinct QR code is submitted once so a refused code held in frame doesn't loop.
 private final class ScannerSession: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "boxmail.camera")
@@ -103,12 +112,14 @@ private final class ScannerSession: NSObject, AVCaptureMetadataOutputObjectsDele
     private var configured = false
     /// The main queue's alone.
     var onCode: (@MainActor (String) -> Void)?
-    private var last: (code: String, at: Date)?
+    var onFailure: (@MainActor () -> Void)?
+    private var lastCode: String?
 
     func start() {
         queue.async { [self] in
-            configureIfNeeded()
-            if !session.isRunning { session.startRunning() }
+            if configureIfNeeded() {
+                if !session.isRunning { session.startRunning() }
+            }
         }
     }
 
@@ -118,22 +129,29 @@ private final class ScannerSession: NSObject, AVCaptureMetadataOutputObjectsDele
         }
     }
 
-    private func configureIfNeeded() {
-        guard !configured else { return }
+    private func configureIfNeeded() -> Bool {
+        guard !configured else { return true }
         configured = true
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
-              session.canAddInput(input) else { return }
+              session.canAddInput(input) else {
+            DispatchQueue.main.async { [weak self] in self?.onFailure?() }
+            return false
+        }
         session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return }
+        guard session.canAddOutput(output) else {
+            DispatchQueue.main.async { [weak self] in self?.onFailure?() }
+            return false
+        }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
         if output.availableMetadataObjectTypes.contains(.qr) {
             output.metadataObjectTypes = [.qr]
         }
+        return true
     }
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject],
@@ -142,10 +160,8 @@ private final class ScannerSession: NSObject, AVCaptureMetadataOutputObjectsDele
         guard let code = codes.first else { return }
         // The delegate queue is the main queue (setMetadataObjectsDelegate above).
         MainActor.assumeIsolated {
-            let now = Date()
-            if let last, last.code == code, now.timeIntervalSince(last.at) < 4 { return }
-            last = (code, now)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            guard code != lastCode else { return }
+            lastCode = code
             onCode?(code)
         }
     }

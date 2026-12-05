@@ -290,9 +290,10 @@ public final class AppSession {
     /// Forgets the Mac on this iPhone alone, asking no Mac (for a Mac that's gone). The Mac still
     /// lists this iPhone until it's removed there.
     public func forgetThisMac() async {
-        // The Mac would go on notifying a phone that forgot it: take the registration away while
-        // the session still works (a Mac that's gone doesn't answer, and that's fine).
-        try? await push?.unregister()
+        // Best-effort unregister in the background so forgetting an unreachable Mac never blocks.
+        if let push {
+            Task { try? await push.unregister() }
+        }
         if let live = service as? LiveMailService { await live.close() }
         savedAskHistory.clear()
         drawerOrder.reset()
