@@ -288,6 +288,16 @@ public struct MessageHTML: Sendable, Hashable {
     }
 }
 
+/// Someone a message went to.
+public struct MessageRecipient: Sendable, Hashable {
+    public var name: String
+    public var address: String
+    public init(name: String, address: String) {
+        self.name = name
+        self.address = address
+    }
+}
+
 public struct Message: Identifiable, Sendable, Hashable {
     public var id: MessageID
     public var fromName: String
@@ -305,6 +315,8 @@ public struct Message: Identifiable, Sendable, Hashable {
     public var attachments: [Attachment]
     /// The sender's formatted message, when it has one and it's here.
     public var html: MessageHTML?
+    /// Who it went to (To and Cc), by name and address: read receipts name who read it.
+    public var recipients: [MessageRecipient] = []
 
     public init(id: MessageID, fromName: String, fromAddress: String, isMe: Bool = false, toLine: String, date: Date,
                 unread: Bool = false, preview: String, body: MessageBody, attachments: [Attachment] = [],
@@ -383,6 +395,8 @@ public struct Draft: Identifiable, Sendable, Hashable {
     public var quoted: String?
     /// Files added to it, in order.
     public var attachments: [DraftFile] = []
+    /// Ask for a read receipt; nil while the Mac can't ask (or nothing was chosen).
+    public var askReceipt: Bool?
 
     public init(id: DraftID, replyTo: ConversationID? = nil, accountID: AccountID, fromName: String, fromAddress: String,
                 to: [String] = [], subject: String = "", body: String = "", quoted: String? = nil) {

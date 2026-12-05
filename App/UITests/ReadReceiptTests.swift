@@ -79,6 +79,64 @@ final class ReadReceiptTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "0")
     }
 
+    /// One of each status (the "receipts" demo), and what's known when tapped.
+    @MainActor
+    func testEachStatus() {
+        let app = launch(extra: ["receipts"])
+        let cases: [(String, String)] = [
+            ("Venue for the offsite", "Replied"), ("Signed contract", "Read"), ("Holiday cover", "Delivered"),
+            ("Old address", "Not delivered"), ("Agenda for Monday", "Read receipt requested"),
+        ]
+        for (i, (subject, words)) in cases.enumerated() {
+            open("me, " + subject, in: app)
+            let line = receipt(beginningWith: words, in: app)
+            XCTAssertTrue(line.waitForExistence(timeout: 10), "no '\(words)' for \(subject)")
+            capture("receipts-status-\(i + 1)-\(words.lowercased().replacingOccurrences(of: " ", with: "-"))", in: app)
+            if subject == "Venue for the offsite" {
+                XCTAssertTrue(line.label.contains("· Ana · not delivered to 1"), line.label)
+                line.tap()
+                let details = app.descendants(matching: .any)["receipt-opens"]
+                XCTAssertTrue(details.waitForExistence(timeout: 5))
+                XCTAssertTrue(details.label.contains("Replied · Ana"), details.label)
+                XCTAssertTrue(details.label.contains("Not delivered to cleo@nowhere.example"), details.label)
+                capture("receipts-status-details", in: app)
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+                XCTAssertTrue(waitUntilGone(details, timeout: 5))
+            }
+            if subject == "Holiday cover" {
+                line.tap()
+                let details = app.descendants(matching: .any)["receipt-opens"]
+                XCTAssertTrue(details.waitForExistence(timeout: 5), "an untracked message with events can't be tapped")
+                XCTAssertTrue(details.label.contains("Automatic reply from Bob (delivered, not read)"), details.label)
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+                XCTAssertTrue(waitUntilGone(details, timeout: 5))
+            }
+            goBack(app)
+        }
+    }
+
+    /// The demo's Mac can ask for read receipts: the compose option and the default in Settings.
+    @MainActor
+    func testAskingForAReadReceipt() {
+        let app = launch()
+        app.buttons["Folders"].tap()
+        app.buttons["Settings"].tap()
+        let byDefault = app.switches["receipts-ask-by-default"]
+        XCTAssertTrue(byDefault.waitForExistence(timeout: 5), "no 'Ask for read receipts by default'")
+        XCTAssertEqual(byDefault.value as? String, "0", "asking by default starts off")
+        XCTAssertTrue(app.staticTexts["receipts-footnote"].label.contains("a reply or read receipt is confirmation"))
+        XCTAssertTrue(app.staticTexts["receipts-footnote"].label.contains("Outlook, Thunderbird"))
+        capture("receipts-settings-ask-by-default", in: app)
+        byDefault.switches.firstMatch.exists ? byDefault.switches.firstMatch.tap() : byDefault.tap()
+        app.buttons["Done"].tap()
+        app.buttons["New message"].tap()
+        let ask = app.switches["compose-ask-receipt"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 5), "no 'Ask for a read receipt' in the composer")
+        XCTAssertEqual(ask.value as? String, "1", "it didn't start from the default")
+        XCTAssertTrue(app.staticTexts["The recipient may be asked to send one."].exists)
+        capture("receipts-compose-ask", in: app)
+    }
+
     // MARK: Helpers
 
     @MainActor

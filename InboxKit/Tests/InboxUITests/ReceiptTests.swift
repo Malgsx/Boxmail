@@ -9,6 +9,7 @@ actor ScriptedReceipts: ReceiptSource {
     var setResult: Result<Void, any Error> = .success(())
     private(set) var asked = 0
     private(set) var sets: [Bool] = []
+    private(set) var askSets: [Bool] = []
 
     init(_ answers: [Result<[MessageReceipt], any Error>]) { self.answers = answers }
 
@@ -22,6 +23,11 @@ actor ScriptedReceipts: ReceiptSource {
 
     func setEnabled(_ enabled: Bool) async throws {
         sets.append(enabled)
+        try setResult.get()
+    }
+
+    func setAskByDefault(_ ask: Bool) async throws {
+        askSets.append(ask)
         try setResult.get()
     }
 
@@ -257,8 +263,162 @@ func settled(_ check: @MainActor () -> Bool) async -> Bool {
         let notebook = try await receipts.receipts(for: id("New empty states for the notebook view"))
         #expect(ReceiptWords.status(notebook[0], clock: clock) == "Opened (may be automatic)")
         #expect(try await receipts.receipts(for: id("Lunch?")).isEmpty)
-        #expect(try await receipts.settings() == ReceiptSettings(enabled: true, ready: true))
+        #expect(try await receipts.settings() == ReceiptSettings(enabled: true, ready: true, signals: ["reply", "mdn", "bounce"]))
         try await receipts.setEnabled(false)
         #expect(try await receipts.settings().enabled == false)
+    }
+}
+@Suite struct ReceiptStatusTests {
+    let clock = gbClock()
+    let at = date(2026, 11, 25, 10, 42)
+
+    private func r(_ status: MessageReceipt.Status?, tracked: Bool = true, asked: Bool = false, recipients: Int? = nil,
+                   by: String? = nil, count: Int = 0, opens: [MessageReceipt.Open] = [], events: [MessageReceipt.Event] = []) -> MessageReceipt {
+        MessageReceipt(message: "m", sentAt: at.addingTimeInterval(-3_600), count: count, opens: opens, tracked: tracked, asked: asked,
+                       recipients: recipients, status: status, statusAt: at, statusBy: by, events: events)
+    }
+
+    private func line(_ x: MessageReceipt, _ people: [MessageRecipient] = []) -> ReceiptLineInfo? {
+        ReceiptWords.line(x, clock: clock, recipients: people)
+    }
+
+    @Test func eachStatusInWords() {
+        #expect(line(r(.replied)) == ReceiptLineInfo(text: "Replied 10:42", symbol: "arrowshape.turn.up.left", isProblem: false))
+        #expect(line(r(.read)) == ReceiptLineInfo(text: "Read 10:42", symbol: "envelope.open", isProblem: false))
+        #expect(line(r(.opened, count: 1, opens: [.init(at: at, via: .direct)]))?.text == "Opened 10:42")
+        #expect(line(r(.opened, count: 3, opens: [.init(at: at, via: .direct), .init(at: at.addingTimeInterval(-60), via: .apple),
+                                                    .init(at: at.addingTimeInterval(-120), via: .google)]))?.text == "Opened 3 times · last 10:42")
+        #expect(line(r(.openedMaybe, count: 1, opens: [.init(at: at, via: .apple)])) == ReceiptLineInfo(text: "Opened (may be automatic)", symbol: "eye", isProblem: false))
+        #expect(line(r(.delivered)) == ReceiptLineInfo(text: "Delivered", symbol: "checkmark", isProblem: false))
+        #expect(line(r(.notDelivered)) == ReceiptLineInfo(text: "Not delivered", symbol: "exclamationmark.triangle", isProblem: true))
+    }
+
+    @Test func sentSaysWhatThereIsOrNothing() {
+        #expect(line(r(.sent, tracked: true))?.text == "Not opened yet")
+        #expect(line(r(.sent, tracked: true))?.symbol == "eye.slash")
+        #expect(line(r(.sent, tracked: false, asked: true))?.text == "Read receipt requested")
+        #expect(line(r(.sent, tracked: false, asked: false)) == nil, "nothing to say, no line")
+    }
+
+    @Test func severalRecipientsNameWhoAndAPartialBounceIsCounted() {
+        let people = [MessageRecipient(name: "Ana Duarte", address: "ana@cloudbox.example"),
+                      MessageRecipient(name: "", address: "bob@fastpost.example")]
+        #expect(line(r(.replied, recipients: 3, by: "ANA@cloudbox.example"), people)?.text == "Replied 10:42 · Ana")
+        #expect(line(r(.read, recipients: 2, by: "bob@fastpost.example"), people)?.text == "Read 10:42 · bob@fastpost.example", "no name: the address")
+        #expect(line(r(.read, recipients: 1, by: "ana@cloudbox.example"), people)?.text == "Read 10:42", "one recipient: no name")
+        let bounce = MessageReceipt.Event(kind: .bounce, at: at, who: "cleo@nowhere.example")
+        #expect(line(r(.replied, recipients: 3, by: "ana@cloudbox.example", events: [bounce]), people)?.text == "Replied 10:42 · Ana · not delivered to 1")
+        // Not delivered at all: no extra count.
+        #expect(line(r(.notDelivered, events: [bounce]))?.text == "Not delivered")
+    }
+
+    @Test func anOlderMacOrAnUnknownStatusFallsBackToTheOpens() {
+        #expect(line(r(nil, count: 0))?.text == "Not opened yet")
+        #expect(line(r(nil, count: 1, opens: [.init(at: at, via: .apple)]))?.text == "Opened (may be automatic)")
+        #expect(line(r(nil, count: 2, opens: [.init(at: at, via: .direct), .init(at: at.addingTimeInterval(-60), via: .direct)]))?.text == "Opened 2 times · last 10:42")
+        // A newer Mac's untracked message with something heard back: from the newest event.
+        let reply = MessageReceipt.Event(kind: .reply, at: at, who: "a@example.com")
+        #expect(line(r(nil, tracked: false, events: [reply]))?.text == "Replied 10:42")
+        #expect(line(r(nil, tracked: false)) == nil)
+    }
+
+    @Test func theDetailsListEverythingNewestFirst() {
+        let people = [MessageRecipient(name: "Ana Duarte", address: "ana@cloudbox.example"),
+                      MessageRecipient(name: "Bob Reyes", address: "bob@fastpost.example")]
+        let events = [MessageReceipt.Event(kind: .reply, at: at, who: "ana@cloudbox.example"),
+                      .init(kind: .read, at: at.addingTimeInterval(-60), who: "ana@cloudbox.example"),
+                      .init(kind: .autoReply, at: at.addingTimeInterval(-120), who: "bob@fastpost.example"),
+                      .init(kind: .deleted, at: at.addingTimeInterval(-180), who: "bob@fastpost.example"),
+                      .init(kind: .bounce, at: at.addingTimeInterval(-240), who: "bob@x.example"),
+                      .init(kind: .delivered, at: at.addingTimeInterval(-300), who: "bob@fastpost.example")]
+        let x = r(.replied, recipients: 2, count: 1, opens: [.init(at: at.addingTimeInterval(-30), via: .google)], events: events)
+        let lines = ReceiptWords.details(x, clock: clock, recipients: people)
+        #expect(lines.count == 7)
+        #expect(lines[0].hasPrefix("Replied · Ana · "))
+        #expect(lines[1].hasPrefix("Opened · ") && lines[1].hasSuffix("through Gmail"))
+        #expect(lines[2].hasPrefix("Read receipt from Ana · "))
+        #expect(lines[3].hasPrefix("Automatic reply from Bob (delivered, not read) · "))
+        #expect(lines[4].hasPrefix("Deleted without reading · Bob · "))
+        #expect(lines[5].hasPrefix("Not delivered to bob@x.example · "))
+        #expect(lines[6].hasPrefix("Delivered to Bob · "))
+        #expect(x.hasDetails && !r(.sent).hasDetails)
+        #expect(r(.read, tracked: false, events: [events[1]]).hasDetails, "an untracked message with events can be tapped")
+    }
+}
+
+@MainActor
+@Suite struct ReceiptAskTests {
+    /// Kept alive while a test runs: the composer holds its mailbox weakly.
+    @MainActor private final class Held { var inboxes: [InboxModel] = [] }
+    private let held = Held()
+
+    private func compose(_ source: ScriptedReceipts?) async -> ComposeModel {
+        let inbox = InboxModel(service: demo(), clock: { gbClock() }, now: { fixedNow })
+        held.inboxes.append(inbox)
+        inbox.receiptSource = source
+        await inbox.start()
+        await inbox.newMessage()
+        return inbox.compose!
+    }
+
+    @Test func aMacThatCanAskOffersItStartingFromTheDefault() async {
+        let source = ScriptedReceipts([.success([])])
+        await source.configure(enabled: .success(ReceiptSettings(enabled: true, signals: ["reply", "mdn"], askByDefault: true)))
+        let c = await compose(source)
+        await c.loadReceiptOptions()
+        #expect(c.canAskReceipt && c.askReceipt && c.draft.askReceipt == true)
+        c.askReceipt = false
+        #expect(c.draft.askReceipt == false)
+    }
+
+    @Test func anOlderMacHidesItAndTheDraftCarriesNothing() async {
+        let source = ScriptedReceipts([.success([])])
+        await source.configure(enabled: .success(ReceiptSettings(enabled: true)))
+        let c = await compose(source)
+        await c.loadReceiptOptions()
+        #expect(!c.canAskReceipt && c.draft.askReceipt == nil)
+        let none = await compose(nil)
+        await none.loadReceiptOptions()
+        #expect(!none.canAskReceipt && none.draft.askReceipt == nil)
+    }
+
+    @Test func askByDefaultOnlyOnAMacThatCanAsk() async {
+        let source = ScriptedReceipts([.success([])])
+        await source.configure(enabled: .success(ReceiptSettings(enabled: true, signals: ["reply"])))
+        let m = ReceiptSettingModel(source: source)
+        await m.load()
+        #expect(!m.canAsk)
+        await m.setAskByDefault(true)
+        #expect(await source.askSets.isEmpty, "asked an older Mac to ask by default")
+
+        let able = ScriptedReceipts([.success([])])
+        await able.configure(enabled: .success(ReceiptSettings(enabled: true, signals: ["mdn"])))
+        let m2 = ReceiptSettingModel(source: able)
+        await m2.load()
+        await m2.setAskByDefault(true)
+        let asked = await able.askSets
+        #expect(m2.askByDefault && asked == [true])
+        await able.configure(set: .failure(ReceiptError.refused(500)))
+        await m2.setAskByDefault(false)
+        #expect(m2.askByDefault && m2.problem == ReceiptWords.couldntChange, "a refused change didn't go back")
+    }
+
+    @Test func theReceiptsDemoHasEachStatus() async throws {
+        let s = demo(.receipts)
+        let receipts = DemoReceipts(service: s, now: { fixedNow })
+        let rows = try await s.listPage(place: .allInboxes, tab: .important, after: nil, limit: 80).rows
+        var seen: [String] = []
+        for subject in ["Venue for the offsite", "Signed contract", "Holiday cover", "Old address", "Agenda for Monday",
+                        "Saturday?", "Pip's party on Saturday", "New empty states for the notebook view"] {
+            let row = try #require(rows.first { $0.subject == subject }, "no \(subject)")
+            let c = try await s.conversation(row.id)
+            let own = c.messages.last { $0.isMe }
+            let mine = try #require(own)
+            let list = try await receipts.receipts(for: row.id)
+            let r = try #require(list.first)
+            seen.append(ReceiptWords.line(r, clock: gbClock(), recipients: mine.recipients)?.text ?? "-")
+        }
+        #expect(seen == ["Replied 11:21 · Ana · not delivered to 1", "Read 11:01", "Delivered", "Not delivered",
+                         "Read receipt requested", "Opened 2 times · last 11:35", "Not opened yet", "Opened (may be automatic)"])
     }
 }

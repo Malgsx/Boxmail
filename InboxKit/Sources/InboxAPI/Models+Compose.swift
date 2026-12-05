@@ -31,9 +31,12 @@ public struct DraftFields: Sendable, Hashable, Codable {
     public var bcc: [String]
     public var subject: String
     public var body: String
+    /// Ask the recipient's mail app for a read receipt. Nil: not said (a Mac without read-receipt
+    /// requests rejects the field, so it goes only when it was set).
+    public var askReceipt: Bool?
 
-    public init(to: [String] = [], cc: [String] = [], bcc: [String] = [], subject: String = "", body: String = "") {
-        self.to = to; self.cc = cc; self.bcc = bcc; self.subject = subject; self.body = body
+    public init(to: [String] = [], cc: [String] = [], bcc: [String] = [], subject: String = "", body: String = "", askReceipt: Bool? = nil) {
+        self.to = to; self.cc = cc; self.bcc = bcc; self.subject = subject; self.body = body; self.askReceipt = askReceipt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -43,6 +46,7 @@ public struct DraftFields: Sendable, Hashable, Codable {
         bcc = try c.get("bcc", [])
         subject = try c.get("subject", "")
         body = try c.get("body", "")
+        askReceipt = try c.opt("ask_receipt")
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -52,6 +56,7 @@ public struct DraftFields: Sendable, Hashable, Codable {
         try c.put(bcc, "bcc")
         try c.put(subject, "subject")
         try c.put(body, "body")
+        try c.putIfPresent(askReceipt, "ask_receipt")
     }
 }
 

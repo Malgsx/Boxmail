@@ -4,7 +4,7 @@ import InboxUI
 /// The launch arguments and environment a DEBUG build reads, so UI tests in a simulator can drive
 /// the app without a camera or a real Mac. The app consults this only inside `#if DEBUG`.
 ///
-/// - `-BoxMailDemo [standard|empty|firstSync|offline|signInNeeded|listFails|notPaired|twoSenders|links|ask]`, or
+/// - `-BoxMailDemo [standard|empty|firstSync|offline|signInNeeded|listFails|notPaired|twoSenders|links|ask|receipts]`, or
 ///   `BOXMAIL_DEMO=<scenario>`: the demo mail, no Mac.
 /// - `-BoxMailPairingLink <url>`, or `BOXMAIL_PAIRING_LINK=<url>`: pair with this link at
 ///   launch (a DEBUG build of InboxAuth accepts `http://127.0.0.1:<port>/auth/connect/<code>`).
@@ -33,6 +33,7 @@ public struct LaunchOptions: Sendable, Equatable {
         case "twosenders": .twoSenders
         case "links": .links
         case "ask": .ask
+        case "receipts": .receipts
         default: nil
         }
     }

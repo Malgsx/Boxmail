@@ -11,8 +11,11 @@ struct ListScreen: View {
     /// The Ask field has the keyboard up.
     @State private var askEditing = false
 
-    /// The ask box under the rows, with New message beside it; out of the way while selecting.
-    private var showsAskDock: Bool { ask != nil && askBarOn && model.selection == nil }
+    /// The ask box under the rows: with New message beside it, or while selecting, under the
+    /// selection's actions (a request then goes with the selected rows).
+    private var showsAskDock: Bool { ask != nil && askBarOn }
+    /// The floating New message button, when the dock doesn't carry it (and not while selecting).
+    private var floatsNewMessage: Bool { model.selection == nil && !showsAskDock }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,7 +52,7 @@ struct ListScreen: View {
         .onChange(of: reduceMotion) { _, now in model.reduceMotion = now }
         .animation(Motion.rows(reduceMotion), value: model.selection != nil)
         .overlay(alignment: .bottomTrailing) {
-            if model.selection == nil && !showsAskDock {
+            if floatsNewMessage {
                 NewMessageButton { Task { await model.newMessage() } }
             }
         }
@@ -64,9 +67,10 @@ struct ListScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.conversation == nil && !model.searching {
                 VStack(spacing: 0) {
-                    SelectionFooter(model: model, ask: ask)
+                    SelectionFooter(model: model)
                     if showsAskDock, let ask {
-                        AskDock(model: ask, editing: $askEditing) { Task { await model.newMessage() } }
+                        // While selecting: no New message, and no fade over the actions above.
+                        AskDock(model: ask, editing: $askEditing, selecting: model.selection != nil) { Task { await model.newMessage() } }
                             .transition(.opacity)
                     }
                 }
@@ -184,7 +188,7 @@ struct ListScreen: View {
                 EmptyLine(text: model.emptyLine)
             }
         } else {
-            RowList(model: model, rows: model.rows, sections: model.sections, clearsNewMessage: !showsAskDock)
+            RowList(model: model, rows: model.rows, sections: model.sections, clearsNewMessage: floatsNewMessage)
         }
     }
 }
@@ -216,8 +220,6 @@ struct SelectionBand: View {
 
 struct SelectionFooter: View {
     let model: InboxModel
-    var ask: AskModel? = nil
-    @AppStorage(AskBar.key) private var askBarOn = AskBar.defaultValue
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -248,15 +250,6 @@ struct SelectionFooter: View {
                             .foregroundStyle(palette.danger)
                     }
                     .accessibilityIdentifier("delete-selection")
-                    // Ask the Mac about the selected conversations (the window opens with them as
-                    // its context).
-                    if let ask, askBarOn {
-                        Button(action: ask.openThread) {
-                            Image(systemName: "text.bubble")
-                                .accessibilityLabel(Words.askAboutSelection)
-                        }
-                        .accessibilityIdentifier("ask-selection")
-                    }
                 }
                 .buttonStyle(ChipButtonStyle())
                 .disabled(selection.isEmpty || model.applyingSelection)

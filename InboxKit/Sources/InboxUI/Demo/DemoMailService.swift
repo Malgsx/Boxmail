@@ -28,6 +28,8 @@ public actor DemoMailService: MailService {
         /// The standard mail with three Linear threads on top and a Technology folder in Work,
         /// for the ask box ("move my Linear emails to Technology").
         case ask
+        /// The standard mail with sent messages on top: one for each thing read receipts can say.
+        case receipts
     }
 
     public struct Options: Sendable {
@@ -100,6 +102,8 @@ public actor DemoMailService: MailService {
             for i in accounts.indices { accounts[i].synthetic = false }
         case .links:
             convs.insert(contentsOf: DemoData.linkSamples(now: now), at: 0)
+        case .receipts:
+            convs.insert(contentsOf: DemoData.receiptSamples(now: now), at: 0)
         case .ask:
             convs.insert(contentsOf: DemoData.linearSamples(now: now), at: 0)
             accounts[0].labels.append(MailLabel(id: DemoData.technology, name: "Technology"))

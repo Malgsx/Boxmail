@@ -24,6 +24,8 @@ public final class ComposeModel: Identifiable {
     public private(set) var sending = false
     /// The quoted original shows under what's written (Apple Mail's way); "···" folds it.
     public var showsQuoted = true
+    /// The Mac can ask the recipient's mail app for a read receipt: the option shows.
+    public private(set) var canAskReceipt = false
     @ObservationIgnored let service: any MailService
     @ObservationIgnored weak var parent: InboxModel?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -108,6 +110,22 @@ public final class ComposeModel: Identifiable {
         bccTyped = draft.bcc.joined(separator: ", ")
         hasRecipient = !draft.to.isEmpty
         if !draft.cc.isEmpty || !draft.bcc.isEmpty { showsCopies = true }
+    }
+
+    /// "Ask for a read receipt".
+    public var askReceipt: Bool {
+        get { draft.askReceipt ?? false }
+        set { edit { $0.askReceipt = newValue } }
+    }
+
+    /// Whether the Mac can ask for read receipts, and what a new message starts as. A Mac that
+    /// can't (or can't be reached) leaves the option hidden and the draft without the field.
+    public func loadReceiptOptions() async {
+        guard let source = parent?.receiptSource, let s = try? await source.settings(), s.canAsk else { return }
+        canAskReceipt = true
+        // A draft that already says keeps it; a new one starts as Settings says, sent with the
+        // next save (or the send).
+        if draft.askReceipt == nil { draft.askReceipt = s.askByDefault }
     }
 
     public var subject: String {

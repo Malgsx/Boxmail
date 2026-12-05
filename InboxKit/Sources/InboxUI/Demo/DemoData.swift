@@ -102,6 +102,32 @@ enum DemoData {
         ]
     }
 
+    /// Mail the person sent, for read receipts: one for each thing the Mac can say about it
+    /// beyond the standard demo's (opened, not opened yet, may be automatic).
+    static func receiptSamples(now: Date) -> [DemoConversation] {
+        func sent(_ id: String, _ subject: String, to people: [(String, String)], minutes: TimeInterval, text: String) -> DemoConversation {
+            let cid = ConversationID(id)
+            var m = Message(id: MessageID(id + ".1"), fromName: "Jordan Lee", fromAddress: "jordan@northwind.example", isMe: true,
+                            toLine: "to " + people.map { $0.0.split(separator: " ").first.map(String.init) ?? $0.0 }.joined(separator: ", "),
+                            date: now.addingTimeInterval(-minutes * 60), preview: text, body: .text(text))
+            m.recipients = people.map { MessageRecipient(name: $0.0, address: $0.1) }
+            return DemoConversation(id: cid, account: work, subject: subject, senders: "me", messages: [m], split: .important)
+        }
+        return [
+            sent("rcpt1", "Venue for the offsite", to: [("Ana Duarte", "ana@cloudbox.example"), ("Bob Reyes", "bob@fastpost.example"),
+                                                        ("Cleo Hart", "cleo@nowhere.example")],
+                 minutes: 30, text: "Two options for the venue. Which do you prefer?"),
+            sent("rcpt2", "Signed contract", to: [("Priya Raman", "priya@mailhaven.example")], minutes: 50,
+                 text: "Here's the signed copy for your records."),
+            sent("rcpt3", "Holiday cover", to: [("Bob Reyes", "bob@fastpost.example")], minutes: 70,
+                 text: "Could you cover the support rota on the 22nd?"),
+            sent("rcpt4", "Old address", to: [("Lena Fischer", "lena@retired.example")], minutes: 90,
+                 text: "Sending this to your old address just in case."),
+            sent("rcpt5", "Agenda for Monday", to: [("Marcus Bell", "marcus@cloudbox.example")], minutes: 110,
+                 text: "Agenda attached in the doc. Shout if anything's missing."),
+        ]
+    }
+
     static func conversations(now: Date) -> [DemoConversation] {
         var out: [DemoConversation] = []
         var n = 0

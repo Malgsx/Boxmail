@@ -388,10 +388,14 @@ enum LiveMap {
             InboxUI.Attachment(id: $0.id.rawValue, name: $0.name, byteCount: Int(clamping: $0.size))
         }
         let text = body(m, failure: failure, offline: offline, html: wire)
-        return InboxUI.Message(id: LiveID.message(h.id), fromName: fromName, fromAddress: h.from.address ?? "",
-                               isMe: m.fromMe, toLine: toLine(h, own: own), date: h.dateValue, unread: h.unread,
-                               preview: preview(h, body: text), body: text, attachments: files,
-                               html: html(wire, header: h))
+        var message = InboxUI.Message(id: LiveID.message(h.id), fromName: fromName, fromAddress: h.from.address ?? "",
+                                      isMe: m.fromMe, toLine: toLine(h, own: own), date: h.dateValue, unread: h.unread,
+                                      preview: preview(h, body: text), body: text, attachments: files,
+                                      html: html(wire, header: h))
+        message.recipients = (h.to + h.cc).compactMap { p in
+            p.address.map { MessageRecipient(name: p.name.trimmingCharacters(in: .whitespaces), address: $0) }
+        }
+        return message
     }
 
     static func conversation(_ page: ReaderPage, messages: [ReaderMessage], account: WireAccount?,
@@ -425,6 +429,7 @@ enum LiveMap {
         ui.cc = d.fields.cc
         ui.bcc = d.fields.bcc
         ui.attachments = d.attachments.map { DraftFile(id: $0.id, name: $0.name, byteCount: Int(clamping: $0.size)) }
+        ui.askReceipt = d.fields.askReceipt
         return ui
     }
 

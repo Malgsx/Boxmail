@@ -104,4 +104,93 @@ import InboxUI
         session.showDemo(.standard)
         #expect(session.receipts is DemoReceipts)
     }
+
+    @Test func decodesTheNewFields() throws {
+        let json = #"""
+        {"messages":[{"message":"m-9","sent_at":1800000000000,"count":0,"tracked":false,"asked":true,"recipients":3,
+          "status":"replied","status_at":1800000300000,"status_by":"ana@cloudbox.example",
+          "events":[{"kind":"reply","at":1800000300000,"who":"ana@cloudbox.example","basis":"reference","entry":"m-10"},
+                    {"kind":"bounce","at":1800000100000,"who":"cleo@nowhere.example","basis":"report","entry":null},
+                    {"kind":"teleported","at":1800000200000,"who":"x@example.com"}]}]}
+        """#
+        let r = try #require(try ReceiptClient.decode(Data(json.utf8)).first)
+        #expect(!r.tracked && r.asked && r.recipients == 3)
+        #expect(r.status == .replied && r.statusAt == Date(timeIntervalSince1970: 1_800_000_300) && r.statusBy == "ana@cloudbox.example")
+        #expect(r.events.map(\.kind) == [.reply, .bounce], "an unknown kind is left out")
+        #expect(r.events[0].entry == InboxUI.MessageID("m-10") && r.events[0].basis == "reference" && r.events[1].entry == nil)
+    }
+
+    @Test func anOlderPayloadReadsAsBefore() throws {
+        let json = #"{"messages":[{"message":"m-1","sent_at":1800000000000,"count":1,"first":1800000060000,"last":1800000060000,"opens":[{"at":1800000060000,"via":"direct"}]}]}"#
+        let r = try #require(try ReceiptClient.decode(Data(json.utf8)).first)
+        #expect(r.tracked && !r.asked && r.status == nil && r.events.isEmpty && r.recipients == nil)
+        let unknown = #"{"messages":[{"message":"m-2","sent_at":1800000000000,"count":0,"status":"vanished"}]}"#
+        #expect(try ReceiptClient.decode(Data(unknown.utf8)).first?.status == nil, "an unknown status falls back")
+    }
+
+    @Test func settingsReadSignalsAndTheDefault() throws {
+        let s = try ReceiptClient.decodeSettings(Data(#"{"enabled":true,"ready":true,"signals":["reply","mdn","bounce"],"ask_by_default":true}"#.utf8))
+        #expect(s.canAsk && s.askByDefault && s.signals == ["reply", "mdn", "bounce"])
+        let old = try ReceiptClient.decodeSettings(Data(#"{"enabled":true}"#.utf8))
+        #expect(!old.canAsk && !old.askByDefault && old.signals.isEmpty)
+    }
+
+    @Test func askByDefaultGoesOnlyToAMacThatCanAsk() async throws {
+        let mac = AskMac()
+        mac.replies = [(200, #"{"enabled":true,"signals":["reply"]}"#)]
+        let client = ReceiptClient(baseURL: base, auth: StaticTokenAuth("t"), transport: mac)
+        await #expect(throws: ReceiptError.unsupported) { try await client.setAskByDefault(true) }
+        #expect(mac.requests.map(\.httpMethod) == ["GET"], "a PUT went to an older Mac")
+
+        let able = AskMac()
+        able.replies = [(200, #"{"enabled":true,"signals":["mdn"]}"#), (204, "")]
+        let client2 = ReceiptClient(baseURL: base, auth: StaticTokenAuth("t"), transport: able)
+        try await client2.setAskByDefault(true)
+        #expect(able.requests.map(\.httpMethod) == ["GET", "PUT"])
+        let body = try #require(try JSONSerialization.jsonObject(with: able.requests[1].httpBody ?? Data()) as? [String: Any])
+        #expect(body.count == 1 && body["ask_by_default"] as? Bool == true)
+        // Turning receipts on or off never carries it.
+        able.replies = [(204, "")]
+        try await client2.setEnabled(true)
+        let on = try #require(try JSONSerialization.jsonObject(with: able.requests.last?.httpBody ?? Data()) as? [String: Any])
+        #expect(Set(on.keys) == ["enabled"])
+    }
+}
+
+/// `ask_receipt` on the draft: sent only when the phone chose it (a Mac that can ask), never to an
+/// older Mac, and read back from a draft that has it.
+@Test func askReceiptTravelsOnlyWhenChosen() async throws {
+    let mac = FakeMac { name, command, _ in
+        switch name {
+        case "BeginDraft": return .json(J.draft("d1", revision: 1))
+        case "SaveDraftParts": return .json(J.draft("d1", revision: 2, to: ["ana@x.example"], subject: "Plans", body: "Hi"))
+        default: return standard(name, command)
+        }
+    }
+    let live = service(mac)
+    var draft = try await live.newDraft(.new)
+    #expect(draft.askReceipt == nil, "an older Mac's draft says nothing")
+    draft.to = ["ana@x.example"]
+    draft.subject = "Plans"
+    draft.body = "Hi"
+    _ = try await live.saveDraft(draft)
+    let first = try unwrap(mac.commands("SaveDraftParts").first)
+    #expect(first["fields"]?["ask_receipt"] == nil, "ask_receipt went to an older Mac")
+
+    var asking = draft
+    asking.body = "Hi again"
+    asking.askReceipt = true
+    _ = try await live.saveDraft(asking)
+    let second = try unwrap(mac.commands("SaveDraftParts").last)
+    #expect(second["fields"]?["ask_receipt"] == .bool(true))
+}
+
+@Test func aDraftThatAsksReadsBack() throws {
+    let json = #"{"answer":{"Draft":{"server":"Local","quote":"","from":"work@mail.example","id":"d1","account":"work","revision":2,"mode":"New","fields":{"to":[],"cc":[],"bcc":[],"subject":"","body":"","ask_receipt":true},"thread":null,"parent_id":null,"refs":[],"attachments":[]}}}"#
+    guard case .draft(let d) = try Fixture.answer(json: json) else { throw TestFailure(description: "draft") }
+    #expect(d.fields.askReceipt == true)
+    #expect(LiveMap.draft(d, account: nil).askReceipt == true)
+    let plain = DraftFields(to: ["a@example.com"])
+    let encoded = try JSONEncoder().encode(plain)
+    #expect(!String(decoding: encoded, as: UTF8.self).contains("ask_receipt"))
 }

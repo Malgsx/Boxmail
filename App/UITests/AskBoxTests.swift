@@ -75,9 +75,10 @@ final class AskBoxTests: XCTestCase {
         capture("ask-5-dismissed", in: app)
     }
 
-    /// The box steps aside for selecting several, and Settings can hide it.
+    /// While selecting, the box sits under the selection's actions (New message stays hidden), and
+    /// Settings can hide it.
     @MainActor
-    func testOutOfTheWayOfSelectionAndHiddenFromSettings() {
+    func testUnderTheSelectionAndHiddenFromSettings() {
         let app = XCUIApplication()
         app.launchArguments = ["-BoxMailDemo", "ask"]
         app.launch()
@@ -89,18 +90,17 @@ final class AskBoxTests: XCTestCase {
         }
         XCTAssertTrue(askField(in: app).waitForExistence(timeout: 5))
 
-        // Selecting: the selection's toolbar takes the foot, the box goes.
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Marcus Bell, Lunch?")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.press(forDuration: 1.2)
-        let select = app.buttons["select-conversation"]
-        XCTAssertTrue(select.waitForExistence(timeout: 5))
-        select.tap()
-        XCTAssertTrue(app.buttons["archive-selection"].waitForExistence(timeout: 5))
-        XCTAssertFalse(askField(in: app).exists, "the ask box is over the selection toolbar")
-        capture("ask-6-selection-hides-the-box", in: app)
+        // Selecting: the actions, and the box under them; no New message, no icon-only Ask.
+        startSelecting("Marcus Bell, Lunch?", in: app)
+        let archive = app.buttons["archive-selection"]
+        XCTAssertTrue(askField(in: app).exists, "no Ask field while selecting")
+        XCTAssertFalse(app.buttons["New message"].exists, "New message shows while selecting")
+        XCTAssertFalse(app.buttons["ask-selection"].exists, "the icon-only Ask button is still there")
+        XCTAssertGreaterThan(askField(in: app).frame.minY, archive.frame.maxY, "the field isn't under the actions")
+        capture("ask-6-field-under-the-selection", in: app)
         app.buttons["cancel-selection"].tap()
-        XCTAssertTrue(askField(in: app).waitForExistence(timeout: 5), "the box didn't come back after selecting")
+        XCTAssertTrue(askField(in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New message"].waitForExistence(timeout: 5), "New message didn't come back after selecting")
 
         // Settings › Show the Ask bar off: no box, New message floats again; on: back.
         setAskBar(on: false, in: app)
@@ -267,6 +267,46 @@ final class AskBoxTests: XCTestCase {
         capture("min-pill-scrolled", in: app)
         small.tap()
         XCTAssertTrue(app.staticTexts["ask-answer"].waitForExistence(timeout: 5), "tapping it didn't bring the card back")
+    }
+
+    /// A request from the field under the selection goes with the selected rows; a tap above
+    /// the keyboard only puts it away (the selection stays); once the Mac has the request,
+    /// selecting ends and the card shows.
+    @MainActor
+    func testAskAboutTheSelection() {
+        let app = launchAsk()
+        startSelecting("Marcus Bell, Lunch?", in: app)
+        row("Priya Raman, Q1 planning", in: app).tap()
+        XCTAssertEqual(app.staticTexts["selection-count"].label, "2 selected")
+        let field = askField(in: app)
+        field.tap()
+        field.typeText("Move these to Technology")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(field.frame.maxY, app.keyboards.firstMatch.frame.minY + 1, "the keyboard covers the field")
+        capture("ask-8-typing-under-the-selection", in: app)
+        // A tap on a row only dismisses the keyboard: the selection doesn't change.
+        row("Sasha Ellis, Sunday afternoon", in: app).tap()
+        XCTAssertTrue(waitUntilGone(app.keyboards.firstMatch, timeout: 5))
+        XCTAssertEqual(app.staticTexts["selection-count"].label, "2 selected", "the tap changed the selection")
+        XCTAssertEqual(askField(in: app).value as? String, "Move these to Technology")
+        app.buttons["ask-send"].tap()
+        XCTAssertTrue(waitUntilGone(app.staticTexts["selection-count"], timeout: 5), "selecting didn't end once the Mac had it")
+        XCTAssertTrue(app.otherElements["ask-card"].waitForExistence(timeout: 5), "no card for the request")
+        let said = app.staticTexts["ask-answer"]
+        XCTAssertTrue(said.waitForExistence(timeout: 25))
+        XCTAssertTrue(said.label.contains("Moved 2 conversations"), said.label)
+        capture("ask-9-answer-about-the-selection", in: app)
+    }
+
+    @MainActor
+    private func startSelecting(_ label: String, in app: XCUIApplication) {
+        let r = row(label, in: app)
+        XCTAssertTrue(r.waitForExistence(timeout: 5))
+        r.press(forDuration: 1.2)
+        let select = app.buttons["select-conversation"]
+        XCTAssertTrue(select.waitForExistence(timeout: 5))
+        select.tap()
+        XCTAssertTrue(app.buttons["archive-selection"].waitForExistence(timeout: 5))
     }
 
     // MARK: Helpers

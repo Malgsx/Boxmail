@@ -11,6 +11,8 @@ struct AskField: View {
     var sendID = "ask-send"
     /// Inside the trailing edge while there's no text (the history).
     var trailing: AnyView? = nil
+    /// What VoiceOver adds about the field (while selecting: it asks about the selection).
+    var hint: String? = nil
     let send: () -> Void
     @Environment(\.palette) private var palette
 
@@ -30,7 +32,7 @@ struct AskField: View {
                 .disabled(model.isRunning)
                 .opacity(model.isRunning ? 0.55 : 1)
                 .accessibilityIdentifier(fieldID)
-                .accessibilityHint(model.isRunning ? Words.askWaiting : "")
+                .accessibilityHint(model.isRunning ? Words.askWaiting : (hint ?? ""))
             if !text.isEmpty {
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill")
@@ -89,6 +91,9 @@ struct AskDock: View {
     /// Whether the field is being written in, shared with the list (a tap outside puts the
     /// keyboard away).
     @Binding var editing: Bool
+    /// Under the selection's actions: no New message beside the field, and no fade reaching up
+    /// over the actions.
+    var selecting = false
     /// New message (the list's button, here instead of floating over the rows).
     let newMessage: () -> Void
     @Environment(\.palette) private var palette
@@ -108,17 +113,18 @@ struct AskDock: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             HStack(alignment: .bottom, spacing: 10) {
-                AskField(model: model, text: $model.draft, focused: $focused, trailing: trailing, send: send)
-                if !focused {
+                AskField(model: model, text: $model.draft, focused: $focused, trailing: trailing,
+                         hint: selecting ? Words.askAboutSelected : nil, send: send)
+                if !focused && !selecting {
                     NewMessageButton(action: newMessage)
                         .padding(.trailing, -4)
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .padding(.leading, 16)
-            .padding(.trailing, focused ? 16 : 0)
+            .padding(.trailing, focused || selecting ? 16 : 0)
         }
-        .padding(.top, 6)
+        .padding(.top, selecting ? 0 : 6)
         .padding(.bottom, 4)
         // The rows end under the dock as they do under the selection toolbar and the notice:
         // the page's colour down to the screen's foot, faded in over the last row, so nothing
@@ -126,14 +132,15 @@ struct AskDock: View {
         .background(alignment: .top) {
             VStack(spacing: 0) {
                 LinearGradient(colors: [palette.page.opacity(0), palette.page], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 24)
+                    .frame(height: selecting ? 0 : 24)
                 palette.page
             }
-            .padding(.top, -24)
+            .padding(.top, selecting ? 0 : -24)
             .ignoresSafeArea(edges: .bottom)
             .accessibilityHidden(true)
         }
         .animation(Motion.fade(reduceMotion), value: focused)
+        .animation(Motion.rows(reduceMotion), value: selecting)
         .animation(Motion.place(reduceMotion), value: model.phase)
         .animation(Motion.place(reduceMotion), value: model.card)
         .animation(Motion.fade(reduceMotion), value: model.draft.isEmpty)

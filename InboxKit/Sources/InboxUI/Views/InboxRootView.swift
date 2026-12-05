@@ -58,7 +58,7 @@ public struct InboxRootView: View {
 
     /// The ask box's model: when the Mac has done (or given up on) a request, the list reloads,
     /// so mail the agent moved leaves it.
-    private static func askModel(_ asker: (any MacAsker)?, history: AskHistoryStore?, for model: InboxModel) -> AskModel? {
+    static func askModel(_ asker: (any MacAsker)?, history: AskHistoryStore?, for model: InboxModel) -> AskModel? {
         guard let asker else { return nil }
         let ask = AskModel(asker: asker, history: history ?? .inMemory(),
                            onFinished: { [weak model] in await model?.reloadList(keepingCount: true) })
@@ -67,6 +67,9 @@ public struct InboxRootView: View {
         model.askHints = { [weak ask] in ask?.moveHints() }
         // Each request goes with what's on screen.
         ask.context = { [weak model] in model?.askContext() }
+        // A request sent while selecting took the selection with it: selecting ends once the Mac
+        // has it (and stays if it couldn't be sent, to try again).
+        ask.onAccepted = { [weak model] in model?.cancelSelection() }
         return ask
     }
 

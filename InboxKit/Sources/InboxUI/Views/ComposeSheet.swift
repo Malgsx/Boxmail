@@ -91,6 +91,8 @@ struct ComposeSheet: View {
                     .inboxFont(.row)
                     .accessibilityLabel("Subject")
             }
+            // Only when the Mac can ask the recipient's mail app for a read receipt.
+            if model.canAskReceipt { receiptOption }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     // What the person writes, first, with the cursor; the quote is under it, apart.
@@ -140,6 +142,7 @@ struct ComposeSheet: View {
         }
         .background(palette.page)
         .safeAreaInset(edge: .bottom, spacing: 0) { tools }
+        .task { await model.loadReceiptOptions() }
         .task {
             // A reply starts in its empty message above the quote, keyboard up; a forward in To.
             focus = model.initialFocus
@@ -247,6 +250,23 @@ struct ComposeSheet: View {
     }
 
     /// .fld: a 58 pt faint label, 10 to the value, 11 above and below, a hairline under.
+    /// "Ask for a read receipt", starting as Settings says, with what it means under it.
+    private var receiptOption: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(isOn: $model.askReceipt) {
+                Text(ReceiptWords.askToggle).inboxFont(.row).foregroundStyle(palette.ink)
+            }
+            .tint(palette.accent)
+            .accessibilityIdentifier("compose-ask-receipt")
+            Text(ReceiptWords.askHint)
+                .inboxFont(.meta)
+                .foregroundStyle(palette.faint)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 20)
+        .overlay(alignment: .bottom) { Hairline().padding(.horizontal, 20) }
+    }
+
     private func field<V: View>(_ label: String, @ViewBuilder value: () -> V) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {

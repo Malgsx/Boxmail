@@ -220,8 +220,9 @@ struct ConversationScreen: View {
 
     /// Whether the person's sent message was opened, when the Mac tracks it (nothing otherwise).
     @ViewBuilder private func receiptLine(_ message: Message, trailing: Bool) -> some View {
-        if message.isMe, let receipt = model.receipts[message.id] {
-            ReceiptLine(receipt: receipt, clock: inbox.clock)
+        if message.isMe, let receipt = model.receipts[message.id],
+           let info = ReceiptWords.line(receipt, clock: inbox.clock, recipients: message.recipients) {
+            ReceiptLine(info: info, receipt: receipt, clock: inbox.clock, recipients: message.recipients)
                 .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
                 .padding(.top, trailing ? -6 : 2)
                 .transition(.opacity)

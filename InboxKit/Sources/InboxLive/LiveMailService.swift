@@ -939,6 +939,8 @@ public actor LiveMailService: MailService {
         fields.bcc = draft.bcc
         fields.subject = draft.subject
         fields.body = draft.body
+        // Only what the phone chose, else what the Mac said: never a field an older Mac refuses.
+        fields.askReceipt = draft.askReceipt ?? known.fields.askReceipt
         let quote = draft.quoted ?? ""
         if fields == known.fields, quote == known.quote { return try await client.getDraft(id) }
         // The words and the quote apart, as upstream's desktop saves (SaveDraftParts): the engine

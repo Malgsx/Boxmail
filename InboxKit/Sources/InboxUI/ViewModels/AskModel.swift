@@ -55,6 +55,8 @@ public final class AskModel {
     @ObservationIgnored private let makeID: () -> UUID
     /// What's on screen, asked for as each request goes (set by the mailbox).
     @ObservationIgnored public var context: @MainActor () -> AskContext? = { nil }
+    /// Once the Mac has taken a request (the mailbox ends its selection: it went with it).
+    @ObservationIgnored public var onAccepted: @MainActor () -> Void = {}
     /// What was on screen when the window opened: requests sent from the window go with it.
     @ObservationIgnored private(set) var threadContext: AskContext?
 
@@ -155,6 +157,7 @@ public final class AskModel {
             try await asker.send(id: r.id, text: prepared, context: screen)
             guard phase == .sending(r) else { return true }
             phase = .waiting(r)
+            onAccepted()
         } catch {
             guard phase == .sending(r) else { return true }
             // Not taken: the words go back in the field to try again.

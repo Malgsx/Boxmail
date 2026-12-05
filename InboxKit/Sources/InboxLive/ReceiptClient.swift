@@ -10,6 +10,9 @@ public actor ReceiptClient: ReceiptSource {
     public nonisolated let baseURL: URL
     private let auth: any LiveAuth
     private let transport: any HTTPTransport
+    /// What the Mac last said it can do: `ask_by_default` goes only to a Mac that lists "mdn"
+    /// (an older one refuses a field it doesn't know with a 400).
+    private var signals: [String]?
 
     public init(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
         self.baseURL = baseURL
@@ -60,19 +63,33 @@ public actor ReceiptClient: ReceiptSource {
         }
     }
 
-    /// `{"enabled": bool, "ready": bool}`; a Mac that doesn't say `ready` is taken as ready.
+    /// `{"enabled", "ready"?, "signals"?, "ask_by_default"?}`; what an older Mac leaves out is
+    /// taken as ready, no other signals, not asking.
     public func settings() async throws -> ReceiptSettings {
         let (data, _) = try await exchange(try await request("GET", url: baseURL.appendingPathComponent("api/receipts/settings")))
-        return try Self.decodeSettings(data)
+        let s = try Self.decodeSettings(data)
+        signals = s.signals
+        return s
     }
 
     static func decodeSettings(_ data: Data) throws -> ReceiptSettings {
         struct Wire: Decodable {
             var enabled: Bool
             var ready: Bool?
+            var signals: [String]?
+            var ask_by_default: Bool?
         }
         let w = try JSONDecoder().decode(Wire.self, from: data)
-        return ReceiptSettings(enabled: w.enabled, ready: w.ready ?? true)
+        return ReceiptSettings(enabled: w.enabled, ready: w.ready ?? true, signals: w.signals ?? [], askByDefault: w.ask_by_default ?? false)
+    }
+
+    /// `PUT {"ask_by_default": bool}`. Refused here, with nothing sent, unless the Mac has said it
+    /// can ask for read receipts.
+    public func setAskByDefault(_ ask: Bool) async throws {
+        if signals == nil { _ = try await settings() }
+        guard signals?.contains("mdn") == true else { throw ReceiptError.unsupported }
+        let body = try JSONSerialization.data(withJSONObject: ["ask_by_default": ask])
+        _ = try await exchange(try await request("PUT", url: baseURL.appendingPathComponent("api/receipts/settings"), body: body))
     }
 
     public func setEnabled(_ enabled: Bool) async throws {
@@ -92,22 +109,48 @@ public actor ReceiptClient: ReceiptSource {
                 var at: Int64
                 var via: String?
             }
+            struct Event: Decodable {
+                var kind: String
+                var at: Int64
+                var who: String?
+                var basis: String?
+                var entry: String?
+            }
             struct Message: Decodable {
                 var message: String
                 var sent_at: Int64
-                var count: Int
+                var count: Int?
                 var first: Int64?
                 var last: Int64?
                 var opens: [Open]?
+                var tracked: Bool?
+                var asked: Bool?
+                var recipients: Int?
+                var status: String?
+                var status_at: Int64?
+                var status_by: String?
+                var events: [Event]?
             }
             var messages: [Message]
         }
         func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
         return try JSONDecoder().decode(Wire.self, from: data).messages.map { m in
-            MessageReceipt(message: LiveID.message(WireMessageID(m.message)), sentAt: date(m.sent_at), count: m.count,
+            MessageReceipt(message: LiveID.message(WireMessageID(m.message)), sentAt: date(m.sent_at), count: m.count ?? 0,
                            first: m.first.map(date), last: m.last.map(date),
                            // A way this build doesn't know is counted as a plain open.
-                           opens: (m.opens ?? []).map { .init(at: date($0.at), via: $0.via.flatMap(MessageReceipt.Open.Via.init) ?? .direct) })
+                           opens: (m.opens ?? []).map { .init(at: date($0.at), via: $0.via.flatMap(MessageReceipt.Open.Via.init) ?? .direct) },
+                           // An older Mac lists only messages with the picture.
+                           tracked: m.tracked ?? true, asked: m.asked ?? false, recipients: m.recipients,
+                           // A status this build doesn't know: worked out as before.
+                           status: m.status.flatMap(MessageReceipt.Status.init(rawValue:)),
+                           statusAt: m.status_at.map(date), statusBy: m.status_by,
+                           // Kinds this build doesn't know are left out.
+                           events: (m.events ?? []).compactMap { e in
+                               MessageReceipt.Event.Kind(rawValue: e.kind).map {
+                                   .init(kind: $0, at: date(e.at), who: e.who ?? "", basis: e.basis,
+                                         entry: e.entry.map { LiveID.message(WireMessageID($0)) })
+                               }
+                           })
         }
     }
 }

@@ -74,6 +74,7 @@ public enum Words {
     public static let askFailed = "Your Mac couldn't do that."
     public static let askDoneQuietly = "Done."
     public static let askMinimize = "Minimize"
+    public static let askAboutSelected = "Ask about the selected conversations"
     public static let askOpenHistory = "Open the Ask conversation"
     public static let askMacName = "Your Mac"
     public static let askShowCard = "Shows the request and the answer"
@@ -82,7 +83,6 @@ public enum Words {
     public static let askClearQuestion = "Clear the Ask history on this iPhone?"
     public static let askThreadEmpty = "Ask your Mac to do something with your mail, like “Move the emails on this screen to Receipts.”"
     public static let askAnswerArrived = "Answer from your Mac"
-    public static let askAboutSelection = "Ask your Mac about these"
     public static let askInvalid = "Your Mac couldn't take that request as written."
     public static func askTooLong(_ over: Int) -> String { over == 1 ? "1 character too long" : "\(over) characters too long" }
     public static let show = "Show"
