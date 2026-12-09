@@ -55,7 +55,7 @@ public struct AskContext: Equatable, Sendable {
     }
 
     /// At most `limit` Unicode scalars (the Mac counts Rust `char`s), cut at a whole character.
-    static func clip(_ text: String, to limit: Int) -> String {
+    public static func clip(_ text: String, to limit: Int) -> String {
         var out = ""
         var count = 0
         for character in text {

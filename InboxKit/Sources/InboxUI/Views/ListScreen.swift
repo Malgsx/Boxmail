@@ -70,7 +70,9 @@ struct ListScreen: View {
                     SelectionFooter(model: model)
                     if showsAskDock, let ask {
                         // While selecting: no New message, and no fade over the actions above.
-                        AskDock(model: ask, editing: $askEditing, selecting: model.selection != nil) { Task { await model.newMessage() } }
+                        AskDock(model: ask, editing: $askEditing, selecting: model.selection != nil,
+                                newMessage: { Task { await model.newMessage() } },
+                                feedback: { ask.composeFeedback() })
                             .transition(.opacity)
                     }
                 }
@@ -86,6 +88,13 @@ struct ListScreen: View {
                                     set: { if !$0 { ask?.closeThread() } })) {
             if let ask {
                 AskThreadSheet(model: ask, clock: model.clock).inboxTheme()
+            }
+        }
+        // Feedback from the button (from the Ask window, the window presents it over itself).
+        .sheet(item: Binding(get: { ask?.showingThread == true ? nil : ask?.feedbackComposer },
+                             set: { if $0 == nil, ask?.showingThread != true { ask?.feedbackComposer = nil } })) { start in
+            if let ask {
+                FeedbackSheet(model: ask, start: start).inboxTheme()
             }
         }
         .accessibilityAction(.escape) { model.cancelSelection() }

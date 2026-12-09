@@ -40,6 +40,12 @@ public final class NoticeCenter {
         schedule()
     }
 
+    /// Takes back a tagged notice whose state is over (`Notice.tag`).
+    public func withdraw(tag: String) {
+        queue.withdraw(tag: tag, now: now())
+        schedule()
+    }
+
     public func dismiss() {
         queue.dismiss(now: now())
         schedule()

@@ -16,8 +16,17 @@ struct NoticeHost: View {
                     .padding(.bottom, 8)
                     .padding(.top, 8)
                     // The list ends above the notice: the page's own colour down to the screen's
-                    // foot, so no row shows beside or under it.
+                    // foot, so no row shows beside or under it (faded in over the last row).
                     .frame(maxWidth: .infinity)
+                    .background(alignment: .top) {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [palette.page.opacity(0), palette.page], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 16)
+                            palette.page
+                        }
+                        .padding(.top, -16)
+                        .accessibilityHidden(true)
+                    }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -52,10 +61,10 @@ struct NoticeView: View {
             words
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(true)
-            if shown.notice.undo != nil {
+            if let action = shown.notice.undo {
                 Button(action: undo) {
                     VStack(spacing: 3) {
-                        Text(Words.undo).inboxFont(.row, weight: 600).foregroundStyle(palette.ink)
+                        Text(action.label).inboxFont(.row, weight: 600).foregroundStyle(palette.ink)
                         CountdownBar(shown: shown, reduceMotion: reduceMotion)
                     }
                     .padding(.horizontal, 6)
@@ -63,7 +72,7 @@ struct NoticeView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Words.undo)
+                .accessibilityLabel(action.label)
             }
         }
         .padding(.leading, 16)

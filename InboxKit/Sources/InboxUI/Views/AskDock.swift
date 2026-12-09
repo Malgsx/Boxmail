@@ -96,6 +96,8 @@ struct AskDock: View {
     var selecting = false
     /// New message (the list's button, here instead of floating over the rows).
     let newMessage: () -> Void
+    /// Feedback, beside New message, when it can be sent.
+    var feedback: (() -> Void)? = nil
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
@@ -116,9 +118,14 @@ struct AskDock: View {
                 AskField(model: model, text: $model.draft, focused: $focused, trailing: trailing,
                          hint: selecting ? Words.askAboutSelected : nil, send: send)
                 if !focused && !selecting {
-                    NewMessageButton(action: newMessage)
-                        .padding(.trailing, -4)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if let feedback, model.feedbackEnabled {
+                            FeedbackButton(action: feedback)
+                        }
+                        NewMessageButton(action: newMessage)
+                            .padding(.trailing, -4)
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .padding(.leading, 16)

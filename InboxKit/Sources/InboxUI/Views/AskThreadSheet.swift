@@ -14,6 +14,9 @@ struct AskThreadSheet: View {
     @FocusState private var focused: Bool
 
     private var hasFinished: Bool { model.history.contains { $0.outcome != nil } }
+    /// The newest finished request: "Send as feedback" shows under it (the others have it in
+    /// their long-press menu).
+    private var lastFinishedAsk: UUID? { model.history.last { $0.kind == .ask && $0.outcome != nil }?.id }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,6 +39,10 @@ struct AskThreadSheet: View {
         .accessibilityIdentifier("ask-thread")
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .sheet(item: Binding(get: { model.showingThread ? model.feedbackComposer : nil },
+                             set: { if $0 == nil { model.feedbackComposer = nil } })) { start in
+            FeedbackSheet(model: model, start: start).inboxTheme()
+        }
         .confirmationDialog(Words.askClearQuestion, isPresented: $confirmingClear, titleVisibility: .visible) {
             Button(Words.askClear, role: .destructive) { model.clear() }
                 .accessibilityIdentifier("ask-thread-clear-confirm")
@@ -91,7 +98,10 @@ struct AskThreadSheet: View {
                             .padding(.top, 60)
                     }
                     ForEach(model.history) { exchange in
-                        AskExchangeView(exchange: exchange, pending: model.pendingStatus(of: exchange), clock: clock)
+                        AskExchangeView(exchange: exchange, pending: model.pendingStatus(of: exchange), clock: clock,
+                                        sendAsFeedback: model.feedbackEnabled && exchange.kind == .ask && exchange.outcome != nil
+                                            ? { model.composeFeedback(AskModel.feedbackDraft(for: exchange), about: exchange.id) } : nil,
+                                        showsFeedbackLink: exchange.id == lastFinishedAsk)
                             .id(exchange.id)
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -129,20 +139,38 @@ struct AskExchangeView: View {
     /// "Waiting for your Mac" / "Working" while there's no outcome yet.
     let pending: String?
     let clock: MailClock
+    /// "Send as feedback" on this exchange (nil: not offered).
+    var sendAsFeedback: (() -> Void)? = nil
+    /// The link shows under the reply, not only in the long-press menu.
+    var showsFeedbackLink = false
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isFeedback: Bool { exchange.kind == .feedback }
 
     var body: some View {
         VStack(spacing: 8) {
             VStack(alignment: .trailing, spacing: 3) {
+                if isFeedback {
+                    Label(Words.feedbackLabel, systemImage: "exclamationmark.bubble")
+                        .inboxFont(.meta, weight: 500)
+                        .foregroundStyle(palette.faint)
+                        .padding(.horizontal, 12)
+                        .accessibilityHidden(true)
+                }
                 Text(exchange.request)
                     .inboxFont(.body)
                     .foregroundStyle(palette.onAccent)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .bubbleSurface(mine: true, palette: palette)
-                    .accessibilityLabel("You asked: \(exchange.request)")
-                    .accessibilityIdentifier("ask-bubble-request")
+                    .accessibilityLabel(isFeedback ? "\(Words.feedbackLabel): \(exchange.request)" : "You asked: \(exchange.request)")
+                    .accessibilityIdentifier(isFeedback ? "ask-bubble-feedback" : "ask-bubble-request")
+                    .contextMenu {
+                        if let sendAsFeedback {
+                            Button(action: sendAsFeedback) { Label(Words.feedbackAction, systemImage: "exclamationmark.bubble") }
+                        }
+                    }
                 Text(clock.listDate(exchange.asked))
                     .inboxFont(.meta, tabular: true)
                     .foregroundStyle(palette.faint)
@@ -150,14 +178,49 @@ struct AskExchangeView: View {
             }
             .bubbleRow(mine: true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(Words.askMacName)
-                    .inboxFont(.meta, weight: 500)
-                    .foregroundStyle(palette.faint)
-                    .padding(.horizontal, 12)
-                    .accessibilityHidden(true)
+                HStack(spacing: 0) {
+                    Text(Words.askMacName)
+                        .inboxFont(.meta, weight: 500)
+                        .foregroundStyle(palette.faint)
+                        .padding(.horizontal, 12)
+                        .accessibilityHidden(true)
+                    if let sendAsFeedback, !showsFeedbackLink {
+                        // Older exchanges: a quiet glyph beside "Your Mac" (44 points to tap, without
+                        // making the row taller).
+                        Button(action: sendAsFeedback) {
+                            Image(systemName: "exclamationmark.bubble")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.faint)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -14)
+                        .accessibilityLabel(Words.feedbackAction)
+                        .accessibilityIdentifier("ask-send-as-feedback-older")
+                    }
+                }
                 reply
                     .fixedSize(horizontal: false, vertical: true)
                     .bubbleSurface(mine: false, palette: palette)
+                    .contextMenu {
+                        if let sendAsFeedback {
+                            Button(action: sendAsFeedback) { Label(Words.feedbackAction, systemImage: "exclamationmark.bubble") }
+                        }
+                    }
+                if let sendAsFeedback, showsFeedbackLink {
+                    // Also in reach without a long press (and for VoiceOver and UI tests).
+                    Button(action: sendAsFeedback) {
+                        Text(Words.feedbackAction)
+                            .inboxFont(.meta, weight: 500)
+                            .foregroundStyle(palette.muted)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ask-send-as-feedback")
+                }
             }
             .bubbleRow(mine: false)
         }
@@ -169,6 +232,19 @@ struct AskExchangeView: View {
             switch exchange.outcome {
             case nil:
                 AskWorkingLine(words: pending ?? Words.askWaiting, id: "ask-bubble-pending")
+            case .answered(let said)? where isFeedback:
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(Words.feedbackSent, systemImage: "checkmark.circle.fill")
+                        .inboxFont(.row, weight: 600)
+                        .foregroundStyle(palette.ink)
+                    Text(said)
+                        .inboxFont(.body)
+                        .foregroundStyle(palette.muted)
+                        .textSelection(.enabled)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(Words.feedbackSent). \(said)")
+                .accessibilityIdentifier("ask-bubble-feedback-sent")
             case .answered(let said)?:
                 Text(said)
                     .inboxFont(.body)

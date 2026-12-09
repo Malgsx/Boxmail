@@ -11,6 +11,8 @@ public final class MailOpener {
         /// messages (a notification's), to find it by if the id no longer opens.
         case conversation(ConversationID, account: AccountID, reply: Bool, message: MessageID? = nil)
         case place(Place)
+        /// The Feedback sheet (Settings' "Send feedback").
+        case feedback
     }
 
     public private(set) var pending: Request?
@@ -48,6 +50,8 @@ extension InboxModel {
     /// read), and a reply to it when that's what was asked.
     func open(_ request: MailOpener.Request) async {
         switch request {
+        case .feedback:
+            onFeedbackRequested?()
         case .place(let place):
             closeConversation()
             searching = false

@@ -7,19 +7,51 @@ public struct AskExchange: Codable, Equatable, Identifiable, Sendable {
         case failed(String)
     }
 
+    /// A request for the Mac, or feedback sent to OpenCode on it.
+    public enum Kind: String, Codable, Sendable {
+        case ask
+        case feedback
+    }
+
     public var id: UUID
     public var request: String
     public var asked: Date
     /// Nil while the Mac still has it.
     public var outcome: Outcome?
     public var finished: Date?
+    public var kind: Kind
 
-    public init(id: UUID, request: String, asked: Date, outcome: Outcome? = nil, finished: Date? = nil) {
+    public init(id: UUID, request: String, asked: Date, outcome: Outcome? = nil, finished: Date? = nil, kind: Kind = .ask) {
         self.id = id
         self.request = request
         self.asked = asked
         self.outcome = outcome
         self.finished = finished
+        self.kind = kind
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, request, asked, outcome, finished, kind }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        request = try c.decode(String.self, forKey: .request)
+        asked = try c.decode(Date.self, forKey: .asked)
+        outcome = try c.decodeIfPresent(Outcome.self, forKey: .outcome)
+        finished = try c.decodeIfPresent(Date.self, forKey: .finished)
+        // Kept by a build before feedback: a request.
+        kind = (try? c.decodeIfPresent(Kind.self, forKey: .kind)) ?? .ask
+    }
+
+    /// What it's worth as an earlier exchange: its words and what came of them (nil while open).
+    /// A request that didn't happen is left out unless `failures` (then marked as failed: its
+    /// words are this iPhone's or the Mac's reason, not an answer).
+    public func earlier(failures: Bool = false) -> AskAttachment.Earlier? {
+        switch outcome {
+        case .answered(let said)?: AskAttachment.Earlier(question: request, answer: said, at: asked)
+        case .failed(let said)?: failures ? AskAttachment.Earlier(question: request, answer: said, at: asked, failed: true) : nil
+        case nil: nil
+        }
     }
 }
 

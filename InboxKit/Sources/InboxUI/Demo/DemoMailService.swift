@@ -366,8 +366,22 @@ public actor DemoMailService: MailService {
     /// conversations on screen (the request's context) under a folder the request names ("move
     /// the emails on this screen to Technology"), and filing the Linear mail in the inboxes under
     /// Work's Technology folder. The answer says what it did.
-    public func carryOut(_ request: String, context: AskContext? = nil) -> String {
+    public func carryOut(_ request: String, context: AskContext? = nil, earlier: [AskAttachment.Earlier] = []) -> String {
         let words = request.lowercased()
+        // A follow-up: "yes" (or "do it") confirms what the last answer proposed.
+        let bare = words.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["yes", "yes please", "do it", "ok", "sure", "go ahead"].contains(bare) {
+            guard let proposed = earlier.last?.answer, proposed.contains("Want me to move") else {
+                return "Yes to what? Say what you'd like done."
+            }
+            return carryOut("move all my linear emails to technology")
+        }
+        // A question about the Linear mail: the demo's Mac proposes the move and waits for a yes.
+        if words.contains("linear"), !words.contains("move") {
+            let count = convs.filter { $0.inInbox && !$0.trashed && $0.senders == "Linear" }.reduce(0) { $0 + $1.messages.count }
+            guard count > 0 else { return "There's no Linear mail in your inboxes." }
+            return "You have \(count) emails from Linear in your inboxes. Want me to move them to Technology?"
+        }
         let onScreen = ["screen", "these", "this", "selected", "shown"].contains { words.contains($0) }
         if onScreen, let context, !context.items.isEmpty {
             return moveShown(context.items.map(\.conversation), request: words)

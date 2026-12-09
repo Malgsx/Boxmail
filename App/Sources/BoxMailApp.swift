@@ -49,7 +49,8 @@ struct BoxMailApp: App {
                                   onHandOffLink: onHandOffLink,
                                   asker: session.asker,
                                   askHistory: session.askHistory,
-                                  receipts: session.receipts)
+                                  receipts: session.receipts,
+                                  feedback: Self.feedbackOn(session))
                         .environment(\.conversationMenuExtras, NotificationCoordinator.shared.menuExtras)
                         // A new service (paired, signed out, turned away) starts the screens over.
                         .id(session.generation)
@@ -101,6 +102,16 @@ struct BoxMailApp: App {
         return AppSession(stores: stores, deviceName: UIDevice.current.name)
     }
 
+    /// Feedback goes to OpenCode on the paired Mac: there's none for the demo, unless a UI test
+    /// asks for it (`-BoxMailFeedback`, DEBUG builds).
+    static func feedbackOn(_ session: AppSession) -> Bool {
+        if session.phase == .mail { return true }
+        #if DEBUG
+        if session.phase == .demo, ProcessInfo.processInfo.arguments.contains("-BoxMailFeedback") { return true }
+        #endif
+        return false
+    }
+
     static func launch(_ session: AppSession) async {
         #if DEBUG
         // `-BoxMail.defaultSender ACCOUNT` at launch (the Mac setting it up) is kept as the person's
@@ -124,6 +135,12 @@ struct BoxMailApp: App {
         if ProcessInfo.processInfo.arguments.contains("-BoxMailResetDrawerOrder") { DrawerOrder.standard.reset() }
         if let demo = options.demo {
             session.showDemo(demo)
+            // UI tests: a feedback send that fails once, or takes a while.
+            let args = ProcessInfo.processInfo.arguments
+            if let asker = session.asker as? DemoAsker {
+                await asker.configureFeedback(failures: args.contains("-BoxMailFeedbackFails") ? 1 : 0,
+                                              delay: args.contains("-BoxMailFeedbackSlow") ? .seconds(3) : .zero)
+            }
             return
         }
         await NotificationCoordinator.shared.restoreOnce { await session.restore() }

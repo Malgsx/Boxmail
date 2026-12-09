@@ -204,18 +204,29 @@ public final class InboxModel {
             nextCursor = page.next
             tabInfos = page.tabs
             listState = .loaded
+            // A read that failed before (while the Mac was busy) is over: its notice goes.
+            notices.withdraw(tag: Self.listFailureTag)
         } catch {
             guard generation == listGeneration else { await newerReloadSettled(generation); return }
             if keepingCount && !rows.isEmpty {
                 listState = .loaded
-                notices.post(Notice(Self.sentence(error), origin: .external))
+                notices.post(Notice(Self.sentence(error), origin: .external, tag: Self.listFailureTag))
             } else {
                 if !keepingCount { rows = [] }
                 listState = .failed(Self.sentence(error))
+                // The list says it itself now: an earlier notice of the same goes.
+                notices.withdraw(tag: Self.listFailureTag)
             }
         }
         settledGeneration = generation
     }
+
+    /// Feedback: the Settings row asked for the sheet; a notice's "Try again" (the Ask model's).
+    @ObservationIgnored public var onFeedbackRequested: (@MainActor () -> Void)?
+    @ObservationIgnored public var onRetryFeedback: (@MainActor (UUID) -> Void)?
+
+    /// The notice of a list read that failed while rows were showing.
+    static let listFailureTag = "list-reload"
 
     /// A reload that a newer one overtook returns once that newer one has landed, so whoever
     /// awaited it (an Undo, a bulk action) sees the list as it now is, not as it was.
@@ -688,6 +699,8 @@ public final class InboxModel {
         case .discardedDraft(let id):
             guard let draft = discarded.removeValue(forKey: id) else { return }
             _ = try? await service.saveDraft(draft)
+        case .retryFeedback(let id):
+            onRetryFeedback?(id)
         case .unsavedDraft(let id):
             guard let model = unsaved.removeValue(forKey: id), compose == nil else { return }
             presentCompose(model)

@@ -66,6 +66,21 @@ public enum Words {
     public static let askWorking = "Working"
     public static let askDismiss = "Dismiss"
     public static let askNoAnswer = "Your Mac didn't answer."
+    // Feedback (the button beside New message, and "Send as feedback" in the Ask window).
+    public static let feedback = "Feedback"
+    public static let feedbackButton = "Send feedback"
+    public static let feedbackPlaceholder = "What should change or what went wrong?"
+    public static let feedbackInclude = "Include this screen and recent asks"
+    /// What's true of where it goes: OpenCode on the Mac shares it with its AI model.
+    public static let feedbackIncludeOn = "Your words, this screen and your recent asks go to OpenCode on your Mac, which shares them with its AI model."
+    public static let feedbackIncludeOff = "Only your words and the app's version go to OpenCode on your Mac, which shares them with its AI model."
+    public static let feedbackSending = "Sending to your Mac…"
+    public static let feedbackSendingShort = "Sending"
+    public static let feedbackSent = "Feedback sent."
+    public static let feedbackAction = "Send as feedback"
+    public static let feedbackLabel = "Feedback"
+    public static let feedbackUnsupported = "Update Box Mail on your Mac to send feedback."
+    public static func feedbackFailed(_ why: String) -> String { "Feedback not sent. \(why)" }
     public static let askUnsupported = "Update Box Mail on your Mac to ask it things from here."
     public static let askBusy = "Your Mac is busy with other requests. Try again in a minute."
     public static let askUnauthorized = "Your Mac didn't accept this iPhone. Try again, or pair it again in Settings."

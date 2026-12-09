@@ -67,16 +67,63 @@ public actor AskClient: MacAsker {
     }
 
     static func body(id: UUID, text: String, context: AskContext? = nil) throws -> Data {
+        try body(id: id, text: text, attachment: AskAttachment(screen: context))
+    }
+
+    /// The Mac's `context` for a request: the screen as before (its keys at the top), with
+    /// `asks` beside it, the recent exchanges, `{"q","a","at"}` each (`at` in ms). Feedback is
+    /// `{"kind":"feedback","screen":{…},"asks":[…],"app":{"build","ios","device"}}`. Nil when
+    /// there's nothing to send.
+    static func attachmentObject(_ a: AskAttachment) -> [String: Any]? {
+        let asks: [[String: Any]] = a.earlier.map {
+            var entry: [String: Any] = ["q": $0.question, "a": $0.answer, "at": Int64(($0.at.timeIntervalSince1970 * 1000).rounded())]
+            if $0.failed { entry["failed"] = true }
+            return entry
+        }
+        switch a.kind {
+        case .ask:
+            var object = a.screen.map(contextObject) ?? [:]
+            if !asks.isEmpty { object["asks"] = asks }
+            return object.isEmpty ? nil : object
+        case .feedback:
+            var object: [String: Any] = ["kind": "feedback"]
+            if let screen = a.screen { object["screen"] = contextObject(screen) }
+            if !asks.isEmpty { object["asks"] = asks }
+            if let app = a.app { object["app"] = ["build": app.build, "ios": app.ios, "device": app.device] }
+            return object
+        }
+    }
+
+    /// Within the Mac's 8 KiB: the oldest exchanges go first, then the screen's rows, then the
+    /// screen (`AskAttachment.fitted`).
+    static func fittedAttachment(_ a: AskAttachment) throws -> [String: Any]? {
+        let fitted = try a.fitted { trial in
+            try JSONSerialization.data(withJSONObject: attachmentObject(trial) ?? [:], options: jsonOptions)
+        }
+        return fitted.flatMap { attachmentObject($0.0) }
+    }
+
+    static func body(id: UUID, text: String, attachment: AskAttachment) throws -> Data {
         var object: [String: Any] = ["id": wire(id), "text": text]
-        if let screen = try fittedContext(context) { object["context"] = screen }
+        if let context = try fittedAttachment(attachment) {
+            object["context"] = context
+        } else if attachment.kind == .feedback {
+            // Feedback never goes without its kind: it would reach the Mac as an ordinary request.
+            throw AskError.context
+        }
         return try JSONSerialization.data(withJSONObject: object, options: jsonOptions)
     }
 
     /// `POST /api/ask` (202). Text is trimmed and must be 1 to 2,000 characters; the screen goes
     /// along as `context` when there is one.
     public func send(id: UUID, text: String, context: AskContext?) async throws {
+        try await send(id: id, text: text, attachment: AskAttachment(screen: context))
+    }
+
+    /// The same, with the recent exchanges, or as feedback.
+    public func send(id: UUID, text: String, attachment: AskAttachment) async throws {
         guard let text = AskLimit.prepared(text) else { throw AskError.invalidText }
-        let r = try await request("POST", path: "api/ask", body: try Self.body(id: id, text: text, context: context))
+        let r = try await request("POST", path: "api/ask", body: try Self.body(id: id, text: text, attachment: attachment))
         let (data, head) = try await exchange(r)
         switch head.status {
         case 200, 201, 202: return

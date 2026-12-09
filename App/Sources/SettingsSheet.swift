@@ -68,6 +68,24 @@ struct SettingsSheet: View {
                     }
                 }
                 NotificationsSection(accounts: accounts.wrappedValue)
+                if BoxMailApp.feedbackOn(session) {
+                    // Also here: the dock's button goes with the Ask bar, which can be off.
+                    Section {
+                        Button {
+                            dismiss()
+                            Task { @MainActor in
+                                // After this sheet has gone: one sheet at a time.
+                                try? await Task.sleep(for: .milliseconds(600))
+                                NotificationCoordinator.shared.opener.open(.feedback)
+                            }
+                        } label: {
+                            Label(Words.feedbackButton, systemImage: "exclamationmark.bubble")
+                        }
+                        .accessibilityIdentifier("settings-feedback")
+                    } footer: {
+                        Text("Goes to OpenCode on your Mac, where you approve any change.")
+                    }
+                }
                 Section("This iPhone") {
                     LabeledContent("Name", value: session.deviceName)
                     Toggle(ThreadStyle.title, isOn: asThread.projectedValue)

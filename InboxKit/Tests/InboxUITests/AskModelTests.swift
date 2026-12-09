@@ -8,6 +8,7 @@ actor ScriptedAsker: MacAsker {
     var statuses: [Result<AskStatus, any Error>]
     private(set) var sent: [(UUID, String)] = []
     private(set) var contexts: [AskContext?] = []
+    private(set) var attachments: [AskAttachment] = []
     private(set) var looks = 0
 
     init(sendError: (any Error)? = nil, statuses: [Result<AskStatus, any Error>]) {
@@ -16,8 +17,13 @@ actor ScriptedAsker: MacAsker {
     }
 
     func send(id: UUID, text: String, context: AskContext?) async throws {
+        try await send(id: id, text: text, attachment: AskAttachment(screen: context))
+    }
+
+    func send(id: UUID, text: String, attachment: AskAttachment) async throws {
         sent.append((id, text))
-        contexts.append(context)
+        contexts.append(attachment.screen)
+        attachments.append(attachment)
         if let sendError { throw sendError }
     }
 

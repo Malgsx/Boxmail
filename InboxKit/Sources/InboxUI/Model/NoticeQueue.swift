@@ -12,12 +12,22 @@ public enum NoticeUndo: Sendable, Hashable {
     case discardedDraft(DraftID)
     /// A draft put away that couldn't be saved: Undo opens it again, as it was.
     case unsavedDraft(DraftID)
+    /// Feedback that didn't reach OpenCode: "Try again" opens the sheet with its words.
+    case retryFeedback(UUID)
+
+    /// The notice's button.
+    public var label: String {
+        switch self {
+        case .retryFeedback: Words.tryAgain
+        default: Words.undo
+        }
+    }
 
     /// Undos that live only in their notice move into the history with a deadline.
     var livesOnlyInNotice: Bool {
         switch self {
         case .action, .batch: false
-        case .send, .discardedDraft, .unsavedDraft: true
+        case .send, .discardedDraft, .unsavedDraft, .retryFeedback: true
         }
     }
 }
@@ -53,13 +63,19 @@ public struct Notice: Sendable, Hashable {
     public var undo: NoticeUndo?
     public var duration: Duration
     public var origin: Origin
+    /// A notice about a state that can end ("the list couldn't be read"): one at a time with the
+    /// same tag (a newer one takes its place), and taken back with `withdraw(tag:)` once the state
+    /// is over, rather than shown late.
+    public var tag: String?
 
-    public init(_ text: String, subject: String? = nil, undo: NoticeUndo? = nil, duration: Duration = .standard, origin: Origin = .own) {
+    public init(_ text: String, subject: String? = nil, undo: NoticeUndo? = nil, duration: Duration = .standard, origin: Origin = .own,
+                tag: String? = nil) {
         self.text = text
         self.subject = subject
         self.undo = undo
         self.duration = duration
         self.origin = origin
+        self.tag = tag
     }
 
     /// What VoiceOver reads as it appears: "Marked done: Lunch?"
@@ -123,6 +139,17 @@ public struct NoticeQueue: Sendable {
 
     public mutating func post(_ notice: Notice, now: Date) {
         tick(now: now)
+        if let tag = notice.tag {
+            // The same state again: the notice already up (or waiting) says it, newest words.
+            if let cur = current, cur.notice.tag == tag {
+                current?.notice = notice
+                return
+            }
+            if let w = waiting, w.notice.tag == tag {
+                waiting?.notice = notice
+                return
+            }
+        }
         let id = nextID
         nextID += 1
         if let undo = notice.undo {
@@ -205,6 +232,13 @@ public struct NoticeQueue: Sendable {
         if current?.notice.undo == entry.undo { current = nil }
         tick(now: now)
         return entry.undo
+    }
+
+    /// The state a tagged notice was about is over: it goes, shown or waiting.
+    public mutating func withdraw(tag: String, now: Date) {
+        if waiting?.notice.tag == tag { waiting = nil }
+        if current?.notice.tag == tag { current = nil }
+        tick(now: now)
     }
 
     /// Drop the shown notice now (the person dismissed it).

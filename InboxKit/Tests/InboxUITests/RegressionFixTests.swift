@@ -64,6 +64,15 @@ import Testing
         #expect(!m.rows.contains { $0.id == first.id })
     }
 
+    @Test func aListReadThatWorksAgainTakesBackTheFailureNotice() async throws {
+        let service = TimedService(demo())
+        let m = await model(service)
+        m.notices.post(Notice("Studio Mac didn't answer.", origin: .external, tag: InboxModel.listFailureTag))
+        #expect(m.notices.current?.notice.tag == InboxModel.listFailureTag)
+        await m.reloadList(keepingCount: true)
+        #expect(m.notices.current == nil, "a stale failure stayed up after the list read again")
+    }
+
     @Test func twoReadsOfAConversationAtOnceBothLeaveItShown() async throws {
         let service = TimedService(demo())
         let m = await model(service)

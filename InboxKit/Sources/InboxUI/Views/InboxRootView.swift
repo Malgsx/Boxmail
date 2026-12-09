@@ -17,6 +17,7 @@ public struct InboxRootView: View {
     private let asker: (any MacAsker)?
     private let askHistory: AskHistoryStore?
     private let receipts: (any ReceiptSource)?
+    private let feedback: Bool
 
     /// - Parameters:
     ///   - service: the Mac's mail, or `DemoMailService`.
@@ -29,6 +30,7 @@ public struct InboxRootView: View {
     ///   - asker: the Mac's agent behind the ask box under the list; nil for no ask box.
     ///   - askHistory: where the Ask window's exchanges are kept (in memory by default).
     ///   - receipts: read receipts for sent mail, shown under the person's own messages.
+    ///   - feedback: the Feedback button beside New message (paired with a Mac).
     public init(service: any MailService,
                 scanner: any CodeScanner = PlaceholderCodeScanner(),
                 onPairingLink: @escaping @MainActor (String) async -> String? = { _ in nil },
@@ -37,7 +39,8 @@ public struct InboxRootView: View {
                 onHandOffLink: (@MainActor (LinkHandoffRequest) async -> String?)? = nil,
                 asker: (any MacAsker)? = nil,
                 askHistory: AskHistoryStore? = nil,
-                receipts: (any ReceiptSource)? = nil) {
+                receipts: (any ReceiptSource)? = nil,
+                feedback: Bool = false) {
         self.service = service
         self.scanner = scanner
         self.onPairingLink = onPairingLink
@@ -47,6 +50,7 @@ public struct InboxRootView: View {
         self.asker = asker
         self.askHistory = askHistory
         self.receipts = receipts
+        self.feedback = feedback
     }
 
     /// The ask box's model: when the Mac has done (or given up on) a request, the list reloads,
@@ -63,6 +67,18 @@ public struct InboxRootView: View {
         // A request sent while selecting took the selection with it: selecting ends once the Mac
         // has it (and stays if it couldn't be sent, to try again).
         ask.onAccepted = { [weak model] in model?.cancelSelection() }
+        // Feedback: the notice says so only once the Mac has it; if it didn't get there, the
+        // notice's Try again opens the sheet with the words.
+        ask.onFeedbackOutcome = { [weak model] outcome in
+            switch outcome {
+            case .sent:
+                model?.notices.post(Notice(Words.feedbackSent, origin: .external))
+            case .failed(let id, let why):
+                model?.notices.post(Notice(Words.feedbackFailed(why), undo: .retryFeedback(id), origin: .external))
+            }
+        }
+        model.onRetryFeedback = { [weak ask] id in ask?.retryFeedback(id) }
+        model.onFeedbackRequested = { [weak ask] in ask?.composeFeedback() }
         return ask
     }
 
@@ -83,6 +99,7 @@ public struct InboxRootView: View {
             }
         }
         .inboxTheme()
+        .onChange(of: feedback) { _, now in ask?.feedbackEnabled = now }
         .task {
             let active: InboxModel
             if let existing = model {
@@ -92,6 +109,7 @@ public struct InboxRootView: View {
                 created.receiptSource = receipts
                 model = created
                 ask = Self.askModel(asker, history: askHistory, for: created)
+                ask?.feedbackEnabled = feedback
                 active = created
             }
             opener?.attach(active)
