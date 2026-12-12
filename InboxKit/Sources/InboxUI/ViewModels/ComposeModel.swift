@@ -1,9 +1,31 @@
 import Foundation
 import Observation
 
+/// Which recipient field of the composer is being edited.
+public enum RecipientField: Hashable, Sendable, CaseIterable {
+    case to, cc, bcc
+
+    public var focus: ComposeFocus {
+        switch self {
+        case .to: .to
+        case .cc: .cc
+        case .bcc: .bcc
+        }
+    }
+}
+
 /// Which field of the composer has the keyboard.
 public enum ComposeFocus: Hashable, Sendable {
-    case to, body
+    case to, cc, bcc, body
+
+    public var recipientField: RecipientField? {
+        switch self {
+        case .to: .to
+        case .cc: .cc
+        case .bcc: .bcc
+        case .body: nil
+        }
+    }
 
     public static func initial(for draft: Draft) -> ComposeFocus? {
         if draft.isForward { return draft.to.isEmpty ? .to : .body }
@@ -28,17 +50,37 @@ public final class ComposeModel: Identifiable {
     public private(set) var canAskReceipt = false
     @ObservationIgnored let service: any MailService
     @ObservationIgnored weak var parent: InboxModel?
+    public static let maxSuggestions = 5
+    /// Suggested recipients for `suggestionField`, ranked as the service returned them.
+    public private(set) var suggestions: [PersonSuggestion] = []
+    /// Which recipient field `suggestions` belong to.
+    public private(set) var suggestionField: RecipientField?
+    @ObservationIgnored private var activeRecipientField: RecipientField?
+    @ObservationIgnored private var suggestionTask: Task<Void, Never>?
+    @ObservationIgnored private var suggestionGeneration: UInt64 = 0
+    @ObservationIgnored let suggestionDelay: Duration
+    @ObservationIgnored private let suggestionSleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored let saveDelay: Duration
     @ObservationIgnored private(set) var hasSaved: Bool
 
-    init(draft: Draft, service: any MailService, parent: InboxModel?, saved: Bool = false, saveDelay: Duration = .milliseconds(900)) {
+    init(
+        draft: Draft,
+        service: any MailService,
+        parent: InboxModel?,
+        saved: Bool = false,
+        saveDelay: Duration = .milliseconds(900),
+        suggestionDelay: Duration = .milliseconds(150),
+        suggestionSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.draft = draft
         self.service = service
         self.parent = parent
         self.saveState = saved ? .saved : .unsaved
         self.hasSaved = saved
         self.saveDelay = saveDelay
+        self.suggestionDelay = suggestionDelay
+        self.suggestionSleep = suggestionSleep
         showTyped()
     }
 
@@ -58,17 +100,170 @@ public final class ComposeModel: Identifiable {
             let has = !Self.addresses(newValue).isEmpty
             if has != hasRecipient { hasRecipient = has }
             scheduleCommit()
+            scheduleSuggestions(for: .to)
         }
     }
 
     public var ccText: String {
         get { ccTyped }
-        set { ccTyped = newValue; scheduleCommit() }
+        set {
+            ccTyped = newValue
+            scheduleCommit()
+            scheduleSuggestions(for: .cc)
+        }
     }
 
     public var bccText: String {
         get { bccTyped }
-        set { bccTyped = newValue; scheduleCommit() }
+        set {
+            bccTyped = newValue
+            scheduleCommit()
+            scheduleSuggestions(for: .bcc)
+        }
+    }
+
+    /// Suggestions currently shown under `field`.
+    public func suggestions(for field: RecipientField) -> [PersonSuggestion] {
+        suggestionField == field ? suggestions : []
+    }
+
+    /// Clears suggestions when focus leaves the recipient field being edited.
+    public func focusChanged(to focus: ComposeFocus?) {
+        let field = focus?.recipientField
+        activeRecipientField = field
+        if field == nil || field != suggestionField {
+            clearSuggestions()
+        }
+    }
+
+    /// Cancels any pending lookup and hides suggestions.
+    public func clearSuggestions() {
+        suggestionTask?.cancel()
+        suggestionTask = nil
+        suggestionGeneration &+= 1
+        if !suggestions.isEmpty { suggestions = [] }
+        if suggestionField != nil { suggestionField = nil }
+    }
+
+    /// Replaces the token currently being typed in `field` with the chosen person's address,
+    /// keeping earlier recipients and clearing suggestions.
+    public func chooseSuggestion(_ suggestion: PersonSuggestion, in field: RecipientField? = nil) {
+        let target = field ?? suggestionField ?? activeRecipientField ?? .to
+        let updated = Self.replacingCurrentToken(in: recipientText(for: target), with: suggestion.address)
+        switch target {
+        case .to:
+            toTyped = updated
+            let has = !Self.addresses(updated).isEmpty
+            if has != hasRecipient { hasRecipient = has }
+        case .cc:
+            ccTyped = updated
+        case .bcc:
+            bccTyped = updated
+        }
+        clearSuggestions()
+        commitTyped()
+    }
+
+    private func recipientText(for field: RecipientField) -> String {
+        switch field {
+        case .to: toTyped
+        case .cc: ccTyped
+        case .bcc: bccTyped
+        }
+    }
+
+    private func scheduleSuggestions(for field: RecipientField) {
+        activeRecipientField = field
+        let token = Self.currentToken(in: recipientText(for: field))
+        suggestionTask?.cancel()
+        suggestionTask = nil
+        suggestionGeneration &+= 1
+        let generation = suggestionGeneration
+
+        guard !token.isEmpty else {
+            if !suggestions.isEmpty { suggestions = [] }
+            if suggestionField != nil { suggestionField = nil }
+            return
+        }
+
+        let loweredToken = Self.emailAddress(of: token).lowercased()
+        if suggestionField == field,
+           suggestions.contains(where: { $0.address.lowercased() == loweredToken }) {
+            suggestions = []
+            suggestionField = nil
+            return
+        }
+
+        if suggestionField != field {
+            if !suggestions.isEmpty { suggestions = [] }
+            suggestionField = nil
+        }
+
+        let delay = suggestionDelay
+        let sleep = suggestionSleep
+        let excludedCount = excludedAddresses(editing: field).count
+        let requestLimit = min(Self.maxSuggestions + excludedCount, 32)
+
+        suggestionTask = Task { [weak self] in
+            if delay > .zero {
+                do {
+                    try await sleep(delay)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self, self.suggestionGeneration == generation else { return }
+            let hits: [PersonSuggestion]
+            do {
+                hits = try await self.service.people(matching: token, account: nil, limit: requestLimit)
+            } catch {
+                // A failed lookup shows nothing (never an error).
+                if self.suggestionGeneration == generation {
+                    self.suggestions = []
+                    self.suggestionField = nil
+                }
+                return
+            }
+            guard !Task.isCancelled, self.suggestionGeneration == generation else { return }
+            let filtered = self.filterSuggestions(hits, token: token, in: field)
+            self.suggestions = filtered
+            self.suggestionField = filtered.isEmpty ? nil : field
+        }
+    }
+
+    private func filterSuggestions(_ hits: [PersonSuggestion], token: String, in field: RecipientField) -> [PersonSuggestion] {
+        let loweredToken = Self.emailAddress(of: token).lowercased()
+        if hits.contains(where: { $0.address.lowercased() == loweredToken }) {
+            return []
+        }
+        let excluded = excludedAddresses(editing: field)
+        var seen = Set<String>()
+        var out: [PersonSuggestion] = []
+        out.reserveCapacity(Self.maxSuggestions)
+        for hit in hits {
+            let addr = hit.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !addr.isEmpty else { continue }
+            let key = addr.lowercased()
+            guard !excluded.contains(key), seen.insert(key).inserted else { continue }
+            out.append(PersonSuggestion(name: hit.name, address: addr))
+            if out.count == Self.maxSuggestions { break }
+        }
+        return out
+    }
+
+    private func excludedAddresses(editing field: RecipientField) -> Set<String> {
+        var out = Set<String>()
+        let sender = Self.emailAddress(of: draft.fromAddress).lowercased()
+        if !sender.isEmpty { out.insert(sender) }
+        for f in RecipientField.allCases {
+            let raw = recipientText(for: f)
+            let entries = (f == field) ? Self.earlierEntries(in: raw) : Self.addresses(raw)
+            for entry in entries {
+                let addr = Self.emailAddress(of: entry).lowercased()
+                if !addr.isEmpty { out.insert(addr) }
+            }
+        }
+        return out
     }
 
     /// Whether To names anyone, as typed (Send follows it at once).
@@ -99,9 +294,43 @@ public final class ComposeModel: Identifiable {
     private var ccTyped = ""
     private var bccTyped = ""
 
+    private static func isRecipientSeparator(_ c: Character) -> Bool {
+        c == "," || c == ";" || c == "\n"
+    }
+
     static func addresses(_ typed: String) -> [String] {
-        typed.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "\n" })
+        typed.split(whereSeparator: isRecipientSeparator)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    static func currentToken(in typed: String) -> String {
+        if let sep = typed.lastIndex(where: isRecipientSeparator) {
+            return String(typed[typed.index(after: sep)...]).trimmingCharacters(in: .whitespaces)
+        }
+        return typed.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func earlierEntries(in typed: String) -> [String] {
+        guard let sep = typed.lastIndex(where: isRecipientSeparator) else { return [] }
+        return addresses(String(typed[..<sep]))
+    }
+
+    static func replacingCurrentToken(in typed: String, with address: String) -> String {
+        if let sep = typed.lastIndex(where: isRecipientSeparator) {
+            let earlier = String(typed[..<sep]).trimmingCharacters(in: .whitespaces)
+            return earlier.isEmpty ? address : "\(earlier), \(address)"
+        }
+        return address
+    }
+
+    static func emailAddress(of entry: String) -> String {
+        let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = trimmed.lastIndex(of: "<"),
+           let close = trimmed[open...].firstIndex(of: ">"),
+           open < close {
+            return String(trimmed[trimmed.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
+        }
+        return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
     }
 
     private func showTyped() {
@@ -110,6 +339,7 @@ public final class ComposeModel: Identifiable {
         bccTyped = draft.bcc.joined(separator: ", ")
         hasRecipient = !draft.to.isEmpty
         if !draft.cc.isEmpty || !draft.bcc.isEmpty { showsCopies = true }
+        clearSuggestions()
     }
 
     /// "Ask for a read receipt".

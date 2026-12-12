@@ -310,6 +310,31 @@ public struct MessageRecipient: Sendable, Hashable {
     }
 }
 
+/// A person suggested as a recipient in the composer.
+public struct PersonSuggestion: Identifiable, Sendable, Hashable {
+    public var name: String
+    public var address: String
+    public var id: String { address.lowercased() }
+
+    public init(name: String, address: String) {
+        self.name = name
+        self.address = address
+    }
+
+    /// The display name when it is non-empty and differs from the address.
+    public var displayName: String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare(address) != .orderedSame else { return nil }
+        return trimmed
+    }
+
+    /// Spoken label: "name, address" when named, else the address.
+    public var accessibilityLabel: String {
+        if let displayName { return "\(displayName), \(address)" }
+        return address
+    }
+}
+
 public struct Message: Identifiable, Sendable, Hashable {
     public var id: MessageID
     public var fromName: String

@@ -447,6 +447,87 @@ private func route(_ command: JSONValue) -> JSONValue? { command["route"] }
     #expect(mac.commands("SaveDraftParts").count == 3)
 }
 
+/// A save whose answer is lost (cut off as Send is tapped, or a dropped connection) may have been
+/// kept by the Mac: what it then holds is this iPhone's own, and the message still goes.
+@Test func aSaveWhoseAnswerWasLostIsNotTakenForAChangeOnTheMac() async throws {
+    let mac = FakeMac { name, command, _ in
+        switch name {
+        case "BeginDraft": return .json(J.draft("d1", revision: 1))
+        // The Mac keeps it (revision 2), and the answer never arrives.
+        case "SaveDraftParts": return .fail
+        default: return standard(name, command)
+        }
+    }
+    let live = service(mac)
+    var draft = try await live.newDraft(.new)
+    draft.to = ["ana@x.example"]
+    draft.subject = "Hi"
+    await #expect(throws: (any Error).self) { _ = try await live.saveDraft(draft) }
+
+    // Then more is typed and Send is tapped: the Mac is at 2 with the earlier words.
+    mac.answer { name, command, _ in
+        switch name {
+        case "SaveDraftParts":
+            let r = command["revision"]?.intValue ?? 0
+            if r != 2 { return .json(J.fault("Stale")) }
+            return .json(J.draft("d1", revision: 3, to: ["ana@x.example"], subject: "Hi", body: "Hello"))
+        case "GetDraft": return .json(J.draft("d1", revision: 2, to: ["ana@x.example"], subject: "Hi"))
+        case "SendDraft":
+            return .json(#"{"answer":{"Submission":{"id":7,"account":"work","state":"held","filing":"pending","due_ms":0,"mid":"m","draft":\#(J.draftObject("d1", revision: 3, to: ["ana@x.example"], subject: "Hi", body: "Hello"))}}}"#)
+        default: return standard(name, command)
+        }
+    }
+    draft.body = "Hello"
+    _ = try await live.send(draft)
+    #expect(mac.commands("SaveDraftParts").map { $0["revision"] } == [.int(1), .int(1), .int(2)])
+    #expect(mac.commands("SendDraft").last?["revision"] == .int(3))
+
+    // Something this iPhone never sent is still a change on the Mac.
+    mac.answer { name, command, _ in
+        switch name {
+        case "BeginDraft": return .json(J.draft("d2", revision: 1))
+        default: return standard(name, command)
+        }
+    }
+    var other = try await live.newDraft(.new)
+    mac.answer { name, command, _ in
+        switch name {
+        case "SaveDraftParts": return .json(J.fault("Stale"))
+        case "GetDraft": return .json(J.draft("d2", revision: 5, subject: "Written on the Mac"))
+        default: return standard(name, command)
+        }
+    }
+    other.body = "Mine"
+    do {
+        _ = try await live.send(other)
+        Issue.record("expected a conflict")
+    } catch let e as MailError {
+        #expect(e.message.contains("changed on your Mac"))
+    }
+    #expect(mac.commands("SendDraft").count == 1)
+}
+
+/// Cancelling the caller (the composer cancels its pending save as Send is tapped) doesn't cut a
+/// save off mid-way.
+@Test func aCancelledSaveStillFinishes() async throws {
+    let mac = FakeMac { name, command, _ in
+        switch name {
+        case "BeginDraft": return .json(J.draft("d1", revision: 1))
+        case "SaveDraftParts", "GetDraft": return .json(J.draft("d1", revision: 2, subject: "Hi"))
+        default: return standard(name, command)
+        }
+    }
+    let live = service(mac)
+    var draft = try await live.newDraft(.new)
+    draft.subject = "Hi"
+    let snapshot = draft
+    let saving = Task { try await live.saveDraft(snapshot) }
+    saving.cancel()
+    _ = try? await saving.value
+    // The next save finds nothing new to send: the first was kept and heard.
+    _ = try await live.saveDraft(draft)
+    #expect(mac.commands("SaveDraftParts").count == 1)
+}
 @Test func aNewMessageGoesFromTheChosenAccount() async throws {
     // Gmail beside an IMAP account (Nightmail) with SMTP whose writes aren't allowed.
     let accounts = [J.account("gmail", name: "Gmail", kind: "google"),

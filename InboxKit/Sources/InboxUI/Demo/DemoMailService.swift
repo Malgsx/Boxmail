@@ -617,6 +617,90 @@ public actor DemoMailService: MailService {
             .map(row)
     }
 
+    private static let fixedPeople: [(name: String, address: String)] = [
+        ("Malik Osei", "malik@example.com"),
+        ("Maya Lin", "maya@example.com"),
+        ("Alex Rivera", "alex@example.com"),
+        ("Samira Patel", "samira@example.com"),
+    ]
+
+    public func people(matching query: String, account: AccountID?, limit: Int) async throws -> [PersonSuggestion] {
+        await pause()
+        let q = Self.foldQuery(query)
+        guard !q.isEmpty, limit > 0 else { return [] }
+
+        struct Candidate {
+            var name: String
+            var address: String
+            var writtenTo: Bool
+            var lastSeen: Date
+        }
+
+        let own = Set(accounts.map { $0.address.lowercased() })
+        var byAddress: [String: Candidate] = [:]
+
+        func consider(name: String, address: String, writtenTo: Bool, seen: Date) {
+            let addr = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = addr.lowercased()
+            guard !key.isEmpty, !own.contains(key) else { return }
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if var existing = byAddress[key] {
+                if writtenTo { existing.writtenTo = true }
+                if seen > existing.lastSeen {
+                    existing.lastSeen = seen
+                    if !cleanName.isEmpty && cleanName.caseInsensitiveCompare(addr) != .orderedSame {
+                        existing.name = cleanName
+                    }
+                } else if existing.name.isEmpty || existing.name.caseInsensitiveCompare(addr) == .orderedSame {
+                    if !cleanName.isEmpty { existing.name = cleanName }
+                }
+                byAddress[key] = existing
+            } else {
+                byAddress[key] = Candidate(name: cleanName, address: addr, writtenTo: writtenTo, lastSeen: seen)
+            }
+        }
+
+        for conv in convs where !conv.trashed && !conv.spam {
+            if let account, conv.account != account { continue }
+            let repliedInThread = conv.messages.contains(where: \.isMe)
+            for m in conv.messages {
+                if !m.isMe {
+                    consider(name: m.fromName, address: m.fromAddress, writtenTo: repliedInThread, seen: m.date)
+                }
+                for r in m.recipients {
+                    consider(name: r.name, address: r.address, writtenTo: m.isMe, seen: m.date)
+                }
+            }
+        }
+
+        for p in Self.fixedPeople {
+            consider(name: p.name, address: p.address, writtenTo: false, seen: .distantPast)
+        }
+
+        return byAddress.values
+            .filter { Self.matchesPerson(name: $0.name, address: $0.address, query: q) }
+            .sorted { a, b in
+                if a.writtenTo != b.writtenTo { return a.writtenTo }
+                if a.lastSeen != b.lastSeen { return a.lastSeen > b.lastSeen }
+                return a.address.lowercased() < b.address.lowercased()
+            }
+            .prefix(limit)
+            .map { PersonSuggestion(name: $0.name, address: $0.address) }
+    }
+
+    private static func foldQuery(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func matchesPerson(name: String, address: String, query q: String) -> Bool {
+        let foldedName = foldQuery(name)
+        let foldedAddr = foldQuery(address)
+        if foldedName.hasPrefix(q) || foldedAddr.hasPrefix(q) { return true }
+        let words = (foldedName + " " + foldedAddr).split { !$0.isLetter && !$0.isNumber }
+        return words.contains { $0.hasPrefix(q) }
+    }
+
     public func newDraft(_ kind: DraftKind) async throws -> Draft {
         await pause()
         let id = DraftID(nextID("d"))

@@ -177,6 +177,13 @@ public final class InboxClient: Sendable {
         try await expect(.newMail(after: after, limit: limit), "Arrivals") { if case .arrivals(let p) = $0 { p } else { nil } }
     }
 
+    /// Correspondents matching `query`, ranked by the engine (written to first, then recent).
+    public func people(account: AccountID? = nil, query: String, limit: Int = 8) async throws -> [PersonHit] {
+        try await expect(.people(account: account, query: query, limit: limit), "People") {
+            if case .people(let hits) = $0 { hits } else { nil }
+        }
+    }
+
     // MARK: Acting
 
     /// One action on a conversation's messages in `scope` (the list it was shown in). Returns the

@@ -43,105 +43,36 @@ struct ComposeSheet: View {
                     }
                 }
             }
-            if model.showsCopies {
-                field("Cc") { AddressField(label: "Cc", model: model, text: \.ccText) }
-                field("Bcc") { AddressField(label: "Bcc", model: model, text: \.bccText) }
-            }
-            field("From") {
-                let from = (Text(model.draft.fromName).foregroundStyle(palette.ink)
-                            + Text(" \(model.draft.fromAddress)").foregroundStyle(palette.faint))
-                    .inboxFont(.row)
-                    .lineLimit(1)
-                if model.otherSenders.isEmpty {
-                    from.accessibilityLabel("From \(model.draft.fromName), \(model.draft.fromAddress)")
-                } else {
-                    // Several accounts can send: the line is a menu of them.
-                    Menu {
-                        ForEach(model.otherSenders) { account in
-                            Button {
-                                Task { await model.changeSender(to: account.id) }
-                            } label: {
-                                if account.id == model.draft.accountID {
-                                    Label(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)", systemImage: "checkmark")
-                                } else {
-                                    Text(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)")
-                                }
+            VStack(spacing: 0) {
+                if model.showsCopies {
+                    field("Cc") {
+                        AddressField(label: "Cc", model: model, text: \.ccText)
+                            .focused($focus, equals: .cc)
+                    }
+                    VStack(spacing: 0) {
+                        field("Bcc") {
+                            AddressField(label: "Bcc", model: model, text: \.bccText)
+                                .focused($focus, equals: .bcc)
+                        }
+                        afterRecipients
+                            .overlay(alignment: .top) {
+                                RecipientSuggestions(field: .bcc, model: model) { choose($0, in: .bcc) }
                             }
-                            .accessibilityIdentifier("from-\(account.id.rawValue)")
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            from
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.faint)
-                            Spacer(minLength: 0)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("From \(model.draft.fromName), \(model.draft.fromAddress)")
-                    .accessibilityHint("Chooses the account this goes from")
-                    .accessibilityIdentifier("compose-from")
+                    .overlay(alignment: .top) {
+                        RecipientSuggestions(field: .cc, model: model) { choose($0, in: .cc) }
+                    }
+                } else {
+                    afterRecipients
                 }
             }
-            field("Subject") {
-                TextField("", text: $model.subject)
-                    .inboxFont(.row)
-                    .accessibilityLabel("Subject")
+            .overlay(alignment: .top) {
+                RecipientSuggestions(field: .to, model: model) { choose($0, in: .to) }
             }
-            // Only when the Mac can ask the recipient's mail app for a read receipt.
-            if model.canAskReceipt { receiptOption }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // What the person writes, first, with the cursor; the quote is under it, apart.
-                    TextEditor(text: $model.body)
-                        .inboxFont(.body)
-                        .scrollContentBackground(.hidden)
-                        .scrollDisabled(true)
-                        .frame(minHeight: 120)
-                        .focused($focus, equals: .body)
-                        .accessibilityLabel("Message")
-                        .accessibilityIdentifier("compose-body")
-                    if !model.draft.attachments.isEmpty { files }
-                    if model.draft.quoted != nil {
-                        Button {
-                            model.showsQuoted.toggle()
-                        } label: {
-                            Text("···")
-                                .font(.system(size: 15, weight: .bold))
-                                .tracking(1)
-                                .foregroundStyle(palette.muted)
-                                .frame(width: 34, height: 20)
-                                .background(palette.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(model.showsQuoted ? "Hide quoted text" : "Show quoted text")
-                        if model.showsQuoted {
-                            // The quoted original, sent after the message as shown here. Editable,
-                            // as upstream's composer lets it be.
-                            TextEditor(text: $model.quoted)
-                                .inboxFont(.body)
-                                .foregroundStyle(palette.muted)
-                                .scrollContentBackground(.hidden)
-                                .scrollDisabled(true)
-                                .padding(.leading, 12)
-                                .overlay(alignment: .leading) { Rectangle().fill(palette.hairline).frame(width: 2) }
-                                .accessibilityLabel("Quoted text")
-                                .accessibilityIdentifier("compose-quote")
-                        }
-                    }
-                }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 8)
-            }
-            .scrollDismissesKeyboard(.interactively)
         }
         .background(palette.page)
         .safeAreaInset(edge: .bottom, spacing: 0) { tools }
+        .onChange(of: focus) { _, next in model.focusChanged(to: next) }
         .task { await model.loadReceiptOptions() }
         .task {
             // A reply starts in its empty message above the quote, keyboard up; a forward in To.
@@ -163,6 +94,107 @@ struct ComposeSheet: View {
             Button("Save draft") { Task { await model.putAway() } }
             Button("Discard draft", role: .destructive) { Task { await model.discard() } }
         }
+    }
+
+    private func choose(_ person: PersonSuggestion, in field: RecipientField) {
+        model.chooseSuggestion(person, in: field)
+        focus = field.focus
+    }
+
+    @ViewBuilder
+    private var afterRecipients: some View {
+        field("From") {
+            let from = (Text(model.draft.fromName).foregroundStyle(palette.ink)
+                        + Text(" \(model.draft.fromAddress)").foregroundStyle(palette.faint))
+                .inboxFont(.row)
+                .lineLimit(1)
+            if model.otherSenders.isEmpty {
+                from.accessibilityLabel("From \(model.draft.fromName), \(model.draft.fromAddress)")
+            } else {
+                // Several accounts can send: the line is a menu of them.
+                Menu {
+                    ForEach(model.otherSenders) { account in
+                        Button {
+                            Task { await model.changeSender(to: account.id) }
+                        } label: {
+                            if account.id == model.draft.accountID {
+                                Label(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)", systemImage: "checkmark")
+                            } else {
+                                Text(account.address.isEmpty ? account.name : "\(account.name) · \(account.address)")
+                            }
+                        }
+                        .accessibilityIdentifier("from-\(account.id.rawValue)")
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        from
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.faint)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("From \(model.draft.fromName), \(model.draft.fromAddress)")
+                .accessibilityHint("Chooses the account this goes from")
+                .accessibilityIdentifier("compose-from")
+            }
+        }
+        field("Subject") {
+            TextField("", text: $model.subject)
+                .inboxFont(.row)
+                .accessibilityLabel("Subject")
+        }
+        // Only when the Mac can ask the recipient's mail app for a read receipt.
+        if model.canAskReceipt { receiptOption }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // What the person writes, first, with the cursor; the quote is under it, apart.
+                TextEditor(text: $model.body)
+                    .inboxFont(.body)
+                    .scrollContentBackground(.hidden)
+                    .scrollDisabled(true)
+                    .frame(minHeight: 120)
+                    .focused($focus, equals: .body)
+                    .accessibilityLabel("Message")
+                    .accessibilityIdentifier("compose-body")
+                if !model.draft.attachments.isEmpty { files }
+                if model.draft.quoted != nil {
+                    Button {
+                        model.showsQuoted.toggle()
+                    } label: {
+                        Text("···")
+                            .font(.system(size: 15, weight: .bold))
+                            .tracking(1)
+                            .foregroundStyle(palette.muted)
+                            .frame(width: 34, height: 20)
+                            .background(palette.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.showsQuoted ? "Hide quoted text" : "Show quoted text")
+                    if model.showsQuoted {
+                        // The quoted original, sent after the message as shown here. Editable,
+                        // as upstream's composer lets it be.
+                        TextEditor(text: $model.quoted)
+                            .inboxFont(.body)
+                            .foregroundStyle(palette.muted)
+                            .scrollContentBackground(.hidden)
+                            .scrollDisabled(true)
+                            .padding(.leading, 12)
+                            .overlay(alignment: .leading) { Rectangle().fill(palette.hairline).frame(width: 2) }
+                            .accessibilityLabel("Quoted text")
+                            .accessibilityIdentifier("compose-quote")
+                    }
+                }
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 8)
+        }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     /// The files on the draft: a hairline-edged row each, its size, and a way to take it off.
@@ -320,6 +352,78 @@ struct ComposeSheet: View {
     }
 }
 
+/// Suggested recipients floating directly under the field being edited.
+struct RecipientSuggestions: View {
+    let field: RecipientField
+    @Bindable var model: ComposeModel
+    let choose: (PersonSuggestion) -> Void
+    @Environment(\.palette) private var palette
+
+    private static let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+    var body: some View {
+        let items = model.suggestions(for: field)
+        if !items.isEmpty {
+            let rows = VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, person in
+                    Button {
+                        choose(person)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let name = person.displayName {
+                                Text(name)
+                                    .inboxFont(.row, weight: 500)
+                                    .foregroundStyle(palette.ink)
+                                    .lineLimit(1)
+                                Text(person.address)
+                                    .inboxFont(.meta)
+                                    .foregroundStyle(palette.faint)
+                                    .lineLimit(1)
+                            } else {
+                                Text(person.address)
+                                    .inboxFont(.row)
+                                    .foregroundStyle(palette.ink)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SuggestionRowStyle())
+                    .accessibilityLabel(person.accessibilityLabel)
+                    .accessibilityIdentifier("compose-suggestion-\(index)")
+                    if index < items.count - 1 {
+                        Hairline().padding(.leading, 14)
+                    }
+                }
+            }
+
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView { rows }
+            }
+            .frame(maxHeight: 200)
+            .clipShape(Self.shape)
+            .glass(in: Self.shape, fallback: palette.raised)
+            .overlay(Self.shape.strokeBorder(palette.hairline, lineWidth: 1))
+            .shadow(color: palette.isDark ? .clear : palette.shadow.opacity(0.24), radius: 12, y: 6)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+        }
+    }
+}
+
+private struct SuggestionRowStyle: ButtonStyle {
+    @Environment(\.palette) private var palette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? palette.selected : .clear)
+    }
+}
+
 /// One address line (To, Cc, Bcc), a view of its own: a key typed redraws this field and
 /// nothing else of the sheet.
 struct AddressField: View {
@@ -330,12 +434,12 @@ struct AddressField: View {
     var body: some View {
         TextField("", text: Binding(get: { model[keyPath: text] }, set: { model[keyPath: text] = $0 }))
             .inboxFont(.row)
+            .autocorrectionDisabled()
             .accessibilityLabel(label)
             .accessibilityIdentifier("compose-\(label.lowercased())")
             #if os(iOS)
             .textInputAutocapitalization(.never)
             .keyboardType(.emailAddress)
-            .autocorrectionDisabled()
             #endif
     }
 }

@@ -38,6 +38,8 @@ public protocol MailService: Sendable {
     func deleteLabel(account: AccountID, label: LabelID) async throws -> UndoToken
     func undo(_ token: UndoToken) async throws
     func search(_ query: String, limit: Int) async throws -> [ListRow]
+    /// People matching `query`, for completing recipients (written to first, then recent).
+    func people(matching query: String, account: AccountID?, limit: Int) async throws -> [PersonSuggestion]
     /// A new draft: blank, or a reply or forward of a conversation (to, from, subject and the
     /// quoted message filled in).
     func newDraft(_ kind: DraftKind) async throws -> Draft
@@ -60,6 +62,7 @@ public protocol MailService: Sendable {
 }
 
 public extension MailService {
+    func people(matching query: String, account: AccountID?, limit: Int) async throws -> [PersonSuggestion] { [] }
     func locate(message: MessageID, account: AccountID, notIn dead: ConversationID) async throws -> ConversationID? { nil }
 
     func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken {

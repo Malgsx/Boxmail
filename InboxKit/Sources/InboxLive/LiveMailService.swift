@@ -58,6 +58,15 @@ public actor LiveMailService: MailService {
         var fields: DraftFields
         /// The quoted original, apart ("" when there is none).
         var quote: String
+        /// What this iPhone has sent to be saved since the Mac last answered (newest last): a
+        /// save whose answer never came back (the request was cut off, the connection dropped)
+        /// may have been kept all the same, and is this iPhone's own, not a change on the Mac.
+        var tried: [Tried] = []
+    }
+
+    struct Tried: Sendable, Equatable {
+        var fields: DraftFields
+        var quote: String
     }
 
     public nonisolated let baseURL: URL
@@ -830,6 +839,16 @@ public actor LiveMailService: MailService {
         }
     }
 
+    public func people(matching query: String, account: InboxUI.AccountID?, limit: Int) async throws -> [PersonSuggestion] {
+        try await guarded {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, limit > 0 else { return [] }
+            let wireAccount = account.map(LiveID.account)
+            let hits = try await client.people(account: wireAccount, query: trimmed, limit: min(max(1, limit), 32))
+            return hits.map { PersonSuggestion(name: $0.name, address: $0.address) }
+        }
+    }
+
     // MARK: Acting
 
     public func setRead(_ ids: [InboxUI.ConversationID], read: Bool) async throws {
@@ -1075,11 +1094,10 @@ public actor LiveMailService: MailService {
             return try await work()
         }
         draftQueues[id] = Task { _ = try? await task.value }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        // Not cut off when the caller is cancelled (the composer cancels its pending save as Send
+        // is tapped): a request stopped mid-way may have reached the Mac, which then holds a
+        // revision this iPhone never heard of. It finishes, and what follows waits its turn.
+        return try await task.value
     }
 
     public func newDraft(_ kind: DraftKind) async throws -> InboxUI.Draft {
@@ -1162,6 +1180,11 @@ public actor LiveMailService: MailService {
         if fields == known.fields, quote == known.quote { return try await client.getDraft(id) }
         // The words and the quote apart, as upstream's desktop saves (SaveDraftParts): the engine
         // makes the message's text the words, a blank line, then the quote, once.
+        // Noted before it goes: if its answer is lost, the Mac may have it all the same.
+        let trying = Tried(fields: fields, quote: quote)
+        drafts[id]?.tried.removeAll { $0 == trying }
+        drafts[id]?.tried.append(trying)
+        if let n = drafts[id]?.tried.count, n > 8 { drafts[id]?.tried.removeFirst(n - 8) }
         do {
             let saved = try await client.saveDraftParts(id, revision: known.revision, fields: fields, quote: quote, from: known.from)
             memo(saved)
@@ -1173,7 +1196,10 @@ public actor LiveMailService: MailService {
                 memo(current)
                 return current
             }
-            guard now.0 == known.fields, now.1 == known.quote else {
+            // Still what this iPhone last saw, or something it sent itself whose answer was lost:
+            // saved over. Anything else was written on the Mac, and isn't overwritten.
+            let own = (drafts[id]?.tried ?? known.tried).contains(Tried(fields: now.0, quote: now.1))
+            guard (now.0 == known.fields && now.1 == known.quote) || own else {
                 throw MailError("This draft was changed on your Mac. Open it again to see what's there.")
             }
             let saved = try await client.saveDraftParts(id, revision: current.revision, fields: fields, quote: quote, from: current.from)
