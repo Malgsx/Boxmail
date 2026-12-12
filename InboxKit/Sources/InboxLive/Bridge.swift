@@ -72,6 +72,13 @@ enum LiveID {
         return OperationID(n)
     }
 
+    /// A label change's undo (`UndoLabel`), kept apart from mail's.
+    static func labelUndo(_ undo: Int64) -> UndoToken { UndoToken("label:\(undo)") }
+    static func labelOperation(_ token: UndoToken) -> Int64? {
+        guard token.rawValue.hasPrefix("label:") else { return nil }
+        return Int64(token.rawValue.dropFirst(6))
+    }
+
     static func outgoing(_ id: SubmissionID) -> OutgoingID { OutgoingID("sub:\(id.rawValue)") }
     static func submission(_ id: OutgoingID) -> SubmissionID? {
         guard id.rawValue.hasPrefix("sub:"), let n = Int64(id.rawValue.dropFirst(4)) else { return nil }

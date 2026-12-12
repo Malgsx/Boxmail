@@ -60,6 +60,10 @@ public actor DemoMailService: MailService {
         case archive(ConversationID, wasInInbox: Bool)
         case trash(ConversationID, wasInInbox: Bool)
         case move(ConversationID, wasInInbox: Bool, labels: Set<LabelID>)
+        case spam(ConversationID, wasSpam: Bool, wasInInbox: Bool)
+        case label(ConversationID, LabelID, had: Bool)
+        case renameLabel(AccountID, LabelID, name: String)
+        case deleteLabel(AccountID, MailLabel, at: Int, members: Set<ConversationID>)
     }
 
     private struct Hold: Sendable {
@@ -158,7 +162,8 @@ public actor DemoMailService: MailService {
         return ListRow(id: c.id, accountID: c.account, accountLetter: a?.letter ?? "?", senders: c.senders,
                        messageCount: c.messages.count, subject: c.subject.isEmpty ? Words.noSubject : c.subject,
                        preview: c.preview, date: c.date, unread: c.unread, starred: c.starred,
-                       hasAttachment: c.hasAttachment, hasDraft: c.hasDraft, readOnly: a?.readOnly ?? false)
+                       hasAttachment: c.hasAttachment, hasDraft: c.hasDraft, readOnly: a?.readOnly ?? false,
+                       labelIDs: c.labels)
     }
 
     private func draftRow(_ d: Draft) -> ListRow {
@@ -275,7 +280,7 @@ public actor DemoMailService: MailService {
         let a = account(c.account)
         return Conversation(id: c.id, subject: c.subject.isEmpty ? Words.noSubject : c.subject, accountID: c.account,
                             accountName: a?.name ?? "", accountLetter: a?.letter ?? "?", readOnly: a?.readOnly ?? false,
-                            starred: c.starred, messages: c.messages)
+                            starred: c.starred, messages: c.messages, labelIDs: c.labels)
     }
 
     private func arrive(_ id: ConversationID) {
@@ -359,6 +364,100 @@ public actor DemoMailService: MailService {
         convs[i].inInbox = false
         emit(.list)
         emit(.directory)
+        return token
+    }
+
+    public func setSpam(_ id: ConversationID, spam: Bool) async throws -> UndoToken {
+        await pause()
+        let i = try index(id)
+        try requireWritable(convs[i])
+        guard convs[i].spam != spam else { return .noChange }
+        let token = UndoToken(nextID("u"))
+        undos[token] = .spam(id, wasSpam: convs[i].spam, wasInInbox: convs[i].inInbox)
+        convs[i].spam = spam
+        // Not spam: back to the Inbox, as Gmail and the engine do.
+        convs[i].inInbox = !spam
+        emit(.list)
+        emit(.directory)
+        return token
+    }
+
+    public func setLabel(_ id: ConversationID, label: LabelID, apply: Bool) async throws -> UndoToken {
+        await pause()
+        let i = try index(id)
+        try requireWritable(convs[i])
+        guard account(convs[i].account)?.labels.contains(where: { $0.id == label }) == true else { throw MailError(Words.targetGone) }
+        let had = convs[i].labels.contains(label)
+        guard had != apply else { return .noChange }
+        let token = UndoToken(nextID("u"))
+        undos[token] = .label(id, label, had: had)
+        if apply { convs[i].labels.insert(label) } else { convs[i].labels.remove(label) }
+        emit(.conversation(id))
+        emit(.list)
+        emit(.directory)
+        return token
+    }
+
+    // MARK: Folders and labels
+
+    private func writableAccount(_ id: AccountID) throws -> Int {
+        guard let i = accounts.firstIndex(where: { $0.id == id }) else { throw MailError(Words.targetGone) }
+        if accounts[i].readOnly { throw MailError(Words.readOnlyLine) }
+        return i
+    }
+
+    private func validName(_ name: String, in a: Account, except: LabelID? = nil) throws -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { throw MailError(Words.badLabelName(a.kind)) }
+        if a.kind == .imap, clean.contains("/") { throw MailError(Words.slashInFolder) }
+        if a.labels.contains(where: { $0.id != except && $0.name.lowercased() == clean.lowercased() }) {
+            throw MailError(Words.labelExists(a.kind))
+        }
+        return clean
+    }
+
+    public func createLabel(account id: AccountID, name: String) async throws -> MailLabel {
+        await pause()
+        let i = try writableAccount(id)
+        let clean = try validName(name, in: accounts[i])
+        let label = MailLabel(id: LabelID("\(id.rawValue)/\(nextID("l"))"), name: clean)
+        accounts[i].labels.append(label)
+        emit(.directory)
+        return label
+    }
+
+    @discardableResult
+    public func renameLabel(account id: AccountID, label: LabelID, to name: String) async throws -> UndoToken {
+        await pause()
+        let i = try writableAccount(id)
+        guard accounts[i].canEditLabels else { throw MailError(Words.labelsUnsupported) }
+        guard let j = accounts[i].labels.firstIndex(where: { $0.id == label }) else { throw MailError(Words.labelGone(accounts[i].kind)) }
+        let clean = try validName(name, in: accounts[i], except: label)
+        let old = accounts[i].labels[j].name
+        accounts[i].labels[j].name = clean
+        emit(.directory)
+        emit(.list)
+        guard accounts[i].kind == .google else { return .noChange }
+        let token = UndoToken(nextID("u"))
+        undos[token] = .renameLabel(id, label, name: old)
+        return token
+    }
+
+    @discardableResult
+    public func deleteLabel(account id: AccountID, label: LabelID) async throws -> UndoToken {
+        await pause()
+        let i = try writableAccount(id)
+        guard accounts[i].canEditLabels else { throw MailError(Words.labelsUnsupported) }
+        guard let j = accounts[i].labels.firstIndex(where: { $0.id == label }) else { throw MailError(Words.labelGone(accounts[i].kind)) }
+        let members = Set(convs.filter { $0.labels.contains(label) }.map(\.id))
+        if accounts[i].kind == .imap, !members.isEmpty { throw MailError(Words.folderNotEmpty) }
+        let removed = accounts[i].labels.remove(at: j)
+        for k in convs.indices { convs[k].labels.remove(label) }
+        emit(.directory)
+        emit(.list)
+        guard accounts[i].kind == .google else { return .noChange }
+        let token = UndoToken(nextID("u"))
+        undos[token] = .deleteLabel(id, removed, at: j, members: members)
         return token
     }
 
@@ -479,6 +578,23 @@ public actor DemoMailService: MailService {
             let i = try index(id)
             convs[i].trashed = false
             convs[i].inInbox = was
+        case .spam(let id, let wasSpam, let wasInInbox):
+            let i = try index(id)
+            convs[i].spam = wasSpam
+            convs[i].inInbox = wasInInbox
+        case .label(let id, let label, let had):
+            let i = try index(id)
+            if had { convs[i].labels.insert(label) } else { convs[i].labels.remove(label) }
+            emit(.conversation(id))
+        case .renameLabel(let a, let label, let name):
+            if let i = accounts.firstIndex(where: { $0.id == a }), let j = accounts[i].labels.firstIndex(where: { $0.id == label }) {
+                accounts[i].labels[j].name = name
+            }
+        case .deleteLabel(let a, let label, let at, let members):
+            if let i = accounts.firstIndex(where: { $0.id == a }) {
+                accounts[i].labels.insert(label, at: min(at, accounts[i].labels.count))
+            }
+            for k in convs.indices where members.contains(convs[k].id) { convs[k].labels.insert(label.id) }
         }
         emit(.list)
         emit(.directory)

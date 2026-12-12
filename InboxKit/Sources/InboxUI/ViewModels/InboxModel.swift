@@ -469,6 +469,28 @@ public final class InboxModel {
     enum SelectionAction: Equatable {
         case archive, delete
         case move(MailLabel)
+        /// true: to Spam; false: out of Spam, back to the Inbox.
+        case spam(Bool)
+    }
+
+    /// Which spam action a conversation is offered: "Not spam" (false) in Spam, "Mark as spam"
+    /// (true) anywhere else; nil where its account is read-only or it's a draft.
+    func spamAction(for row: ListRow) -> Bool? {
+        guard row.draftID == nil, !row.readOnly else { return nil }
+        return place != .spam
+    }
+
+    /// The spam action the selection is offered (the place decides; nothing while empty).
+    var selectionSpamAction: Bool? {
+        guard let selected = selection, !selected.isEmpty else { return nil }
+        return place != .spam
+    }
+
+    /// The labels a conversation of this account can carry beside the Inbox (Gmail's, where the
+    /// account's mail can be changed): the Labels menu.
+    func labelTargets(for account: AccountID) -> [MailLabel] {
+        guard let a = directory?.account(account), a.canApplyLabels else { return [] }
+        return a.labels
     }
 
     /// The labels (folders) a conversation of this account can be filed under.
@@ -491,6 +513,99 @@ public final class InboxModel {
         // Seen going into its folder's tab (its count catches up when the Mac's change comes).
         if let leaving = row(id) { launch([leaving], to: .label(label.id), countsIncludeThem: false) }
         await remove(id, subject: subject, text: Words.movedTo(label.name)) { try await self.service.move(id, to: label.id) }
+    }
+
+    /// To Spam, or out of it ("Not spam"): the row leaves the list on screen, the notice offers
+    /// Undo.
+    public func setSpam(_ id: ConversationID, spam: Bool, subject: String) async {
+        await remove(id, subject: subject, text: spam ? Words.markedSpam : Words.movedToInbox) {
+            try await self.service.setSpam(id, spam: spam)
+        }
+    }
+
+    /// A label on or off (Gmail): the conversation stays where it is (in the Inbox), shows the
+    /// change at once, and the notice offers Undo.
+    public func toggleLabel(_ id: ConversationID, label: MailLabel, currentlyApplied: Bool) async {
+        guard !isReadOnly(id) else { refuseReadOnly(); return }
+        let apply = !currentlyApplied
+        func show(_ on: Bool) {
+            updateRow(id) { if on { $0.labelIDs.insert(label.id) } else { $0.labelIDs.remove(label.id) } }
+            if conversation?.id == id { conversation?.showLabel(label.id, applied: on) }
+        }
+        show(apply)
+        do {
+            let token = try await service.setLabel(id, label: label.id, apply: apply)
+            if token != .noChange {
+                notices.post(Notice(apply ? Words.added(label.name) : Words.removed(label.name), undo: .action(token)))
+            }
+            await reloadList(keepingCount: true)
+            if conversation?.id == id { await conversation?.load() }
+        } catch {
+            show(currentlyApplied)
+            notices.post(Notice(Self.sentence(error), origin: .own))
+        }
+    }
+
+    // MARK: Folders and labels themselves
+
+    private func labelAccount(_ id: AccountID) -> Account? { directory?.account(id) }
+
+    /// A new folder (IMAP) or label (Gmail). True when it was made.
+    @discardableResult
+    public func createLabel(account: AccountID, name: String) async -> Bool {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        let kind = labelAccount(account)?.kind ?? .imap
+        guard labelAccount(account)?.readOnly != true else { refuseReadOnly(); return false }
+        do {
+            let made = try await service.createLabel(account: account, name: clean)
+            await reloadDirectory()
+            notices.post(Notice(Words.created(made.name, kind)))
+            return true
+        } catch {
+            notices.post(Notice(Self.sentence(error), origin: .own))
+            return false
+        }
+    }
+
+    /// A new name for a folder or label, with Undo. True when it was renamed.
+    @discardableResult
+    public func renameLabel(account: AccountID, label: MailLabel, to name: String) async -> Bool {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean != label.name else { return false }
+        guard labelAccount(account)?.readOnly != true else { refuseReadOnly(); return false }
+        do {
+            let token = try await service.renameLabel(account: account, label: label.id, to: clean)
+            await reloadDirectory()
+            notices.post(Notice(Words.renamedTo(clean), undo: token == .noChange ? nil : .action(token)))
+            return true
+        } catch {
+            notices.post(Notice(Self.sentence(error), origin: .own))
+            return false
+        }
+    }
+
+    /// A folder or label gone, with Undo. Its list, if on screen, gives way to the account's
+    /// Inbox. True when it was deleted.
+    @discardableResult
+    public func deleteLabel(account: AccountID, label: MailLabel) async -> Bool {
+        let kind = labelAccount(account)?.kind ?? .imap
+        guard labelAccount(account)?.readOnly != true else { refuseReadOnly(); return false }
+        do {
+            let token = try await service.deleteLabel(account: account, label: label.id)
+            if PinnedLabels.contains(label.id) { PinnedLabels.toggle(label.id) }
+            await reloadDirectory()
+            if place == .label(account, label.id) {
+                await select(place: .inbox(account))
+            } else if tab == .label(label.id) {
+                await select(tab: .important)
+            }
+            notices.post(Notice(Words.deletedLabel(label.name, kind), undo: token == .noChange ? nil : .action(token)))
+            return true
+        } catch {
+            notices.post(Notice(Self.sentence(error), origin: .own))
+            return false
+        }
     }
 
     func canSelect(_ row: ListRow) -> Bool {
@@ -536,6 +651,7 @@ public final class InboxModel {
                 case .archive: try await service.archive(row.id)
                 case .delete: try await service.trash(row.id)
                 case .move(let label): try await service.move(row.id, to: label.id)
+                case .spam(let spam): try await service.setSpam(row.id, spam: spam)
                 }
                 if token == .noChange { unchanged += 1 }
                 else { tokens.append(token) }
@@ -555,6 +671,7 @@ public final class InboxModel {
             case .archive: Words.archived
             case .delete: Words.deleted
             case .move(let label): "\(Words.moved) to \(label.name):"
+            case .spam(let spam): "\(spam ? Words.markedSpam : Words.movedToInbox):"
             }
             notices.post(Notice(Words.bulkResult(verb, count: tokens.count, unchanged: unchanged, failed: failed.count),
                                 undo: tokens.isEmpty ? nil : .batch(tokens)))
@@ -673,6 +790,7 @@ public final class InboxModel {
             do {
                 try await service.undo(token)
                 await reloadList(keepingCount: true)
+                if conversation != nil { await conversation?.load() }
             } catch {
                 notices.post(Notice(Self.sentence(error), origin: .external))
             }

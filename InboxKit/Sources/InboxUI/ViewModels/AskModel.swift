@@ -137,7 +137,20 @@ public final class AskModel {
         }
     }
 
-    /// A request is with the Mac: the bar takes nothing new.
+    /// The Mac receives one ask at a time. Keep the original screen and only answers
+    /// already visible at submission: a queued "yes" cannot approve a future proposal.
+    struct QueuedAsk: Identifiable, Equatable {
+        let id: UUID
+        let text: String
+        let screen: AskContext?
+        let knownAnswers: Set<UUID>
+    }
+    private(set) var queue: [QueuedAsk] = []
+
+    func cancelQueued(_ id: UUID) {
+        queue.removeAll { $0.id == id }
+    }
+
     public var isRunning: Bool {
         switch phase {
         case .sending, .waiting, .working: true
@@ -170,41 +183,56 @@ public final class AskModel {
     /// What a send that didn't go hands back to the field (`takeReturned()`).
     public private(set) var returned: String?
 
-    /// Hands the request to the Mac, with what's on screen (or, from the window, what was on
-    /// screen when it opened). True when the field should clear: the request went, or it couldn't
-    /// go and the card says why (the words come back through `takeReturned()`). False, with
-    /// nothing done, for empty or overlong text or while a request is running.
     @discardableResult
     public func submit(_ text: String, fromThread: Bool = false) async -> Bool {
-        guard !isRunning, let prepared = AskLimit.prepared(text) else { return false }
-        let r = Request(id: makeID(), text: prepared, started: clock.now)
-        let screen = fromThread ? threadContext : context()
-        // The recent exchanges go too, so "yes" or "the first one" means what they were about.
-        let attachment = AskAttachment(kind: .ask, screen: screen, earlier: followUps())
-        returned = nil
-        phase = .sending(r)
-        card = .expanded
-        unseen = false
-        record(AskExchange(id: r.id, request: prepared, asked: now()))
-        do {
-            try await asker.send(id: r.id, text: prepared, attachment: attachment)
-            guard phase == .sending(r) else { return true }
-            phase = .waiting(r)
-            onAccepted()
-        } catch {
-            guard phase == .sending(r) else { return true }
-            // Not taken: the words go back in the field to try again.
-            returned = text
-            finish(r, .failed(r, Self.sentence(for: error, sending: true)))
+        guard let prepared = AskLimit.prepared(text) else { return false }
+        let item = QueuedAsk(id: makeID(), text: prepared, screen: fromThread ? threadContext : context(),
+                             knownAnswers: Set(history.filter { $0.outcome != nil }.map(\.id)))
+        if isRunning || !queue.isEmpty {
+            queue.append(item)
+            if item.screen?.selected == true && item.screen == context() { onAccepted() }
+        } else {
+            await send(item, original: text)
         }
         return true
     }
 
+    private func send(_ item: QueuedAsk, original: String? = nil) async {
+        let r = Request(id: item.id, text: item.text, started: clock.now)
+        let attachment = AskAttachment(kind: .ask, screen: item.screen, earlier: followUps(known: item.knownAnswers))
+        returned = nil
+        phase = .sending(r)
+        card = .expanded
+        unseen = false
+        record(AskExchange(id: r.id, request: item.text, asked: now()))
+        do {
+            try await asker.send(id: r.id, text: item.text, attachment: attachment)
+            guard phase == .sending(r) else { return }
+            phase = .waiting(r)
+            if original != nil && item.screen == context() { onAccepted() }
+        } catch {
+            guard phase == .sending(r) else { return }
+            // Not taken: the words go back in the field to try again.
+            returned = original
+            finish(r, .failed(r, Self.sentence(for: error, sending: true)))
+            stopQueue()
+        }
+    }
+
+    /// If delivery is uncertain, never overlap work or silently replay a mail action.
+    private func stopQueue() {
+        for item in queue {
+            record(AskExchange(id: item.id, request: item.text, asked: now(),
+                               outcome: .failed("Not sent. Your Mac didn’t confirm the previous request."), finished: now()))
+        }
+        queue.removeAll()
+    }
+
     /// The Ask window's finished requests from the last half hour, at most four, oldest first:
     /// what a follow-up ("yes", "do it", "undo that") is about.
-    func followUps() -> [AskAttachment.Earlier] {
+    func followUps(known: Set<UUID>? = nil) -> [AskAttachment.Earlier] {
         let since = now().addingTimeInterval(-AskAttachment.followUpWindow)
-        return Array(history.filter { $0.kind == .ask && $0.asked >= since }.compactMap { $0.earlier() }
+        return Array(history.filter { $0.kind == .ask && $0.asked >= since && (known?.contains($0.id) ?? true) }.compactMap { $0.earlier() }
             .suffix(AskAttachment.maxEarlierForAsk))
     }
 
@@ -341,9 +369,15 @@ public final class AskModel {
     /// Looks at the request periodically until it ends, the time runs out, or the task is
     /// cancelled (the screen went away).
     public func follow() async {
-        func notifyFinished() async {
-            let done = onFinished
-            let task = Task { @MainActor in await done() }
+        func notifyFinished(confirmed: Bool = false) async {
+            // Changing followKey cancels the view task. Finish the handoff independently.
+            let task = Task { @MainActor in
+                if !confirmed { stopQueue() }
+                await onFinished()
+                if confirmed && !isRunning && !queue.isEmpty {
+                    await send(queue.removeFirst())
+                }
+            }
             await task.value
         }
         while let key = followKey, let r = request, r.id == key, !Task.isCancelled {
@@ -363,12 +397,12 @@ public final class AskModel {
                 case .done:
                     let said = status.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
                     finish(r, .answered(r, said.flatMap { $0.isEmpty ? nil : $0 } ?? Words.askDoneQuietly))
-                    await notifyFinished()
+                    await notifyFinished(confirmed: true)
                     return
                 case .failed:
                     let said = status.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
                     finish(r, .failed(r, said.flatMap { $0.isEmpty ? nil : $0 } ?? Words.askFailed))
-                    await notifyFinished()
+                    await notifyFinished(confirmed: true)
                     return
                 }
             } catch let error as AskError where error != .busy {

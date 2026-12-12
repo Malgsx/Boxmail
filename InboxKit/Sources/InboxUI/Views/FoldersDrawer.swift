@@ -13,6 +13,11 @@ struct FoldersDrawer: View {
     @State private var dragging: DrawerDrag?
     /// Bumped when a pin changes (PinnedLabels lives in UserDefaults, outside observation).
     @State private var pinsRevision = 0
+    /// The name being asked for: a new folder or label, or a new name for one.
+    @State private var naming: LabelNaming?
+    @State private var typedName = ""
+    /// The folder or label whose deleting waits on the person's yes.
+    @State private var deleting: LabelNaming?
 
     var body: some View {
         GeometryReader { geo in
@@ -35,6 +40,12 @@ struct FoldersDrawer: View {
         // A drag let go anywhere but on a row of its group still ends.
         .onDrop(of: [.text], delegate: EndDrop(dragging: $dragging))
         .onChange(of: model.drawerOpen) { _, open in if !open { dragging = nil } }
+        .modifier(LabelAlerts(model: model, naming: $naming, typedName: $typedName, deleting: $deleting))
+    }
+
+    private func askName(_ asked: LabelNaming) {
+        typedName = asked.label?.name ?? ""
+        naming = asked
     }
 
     private var places: [PlaceEntry] { model.drawerOrder.places(model.directory?.places ?? []) }
@@ -104,7 +115,7 @@ struct FoldersDrawer: View {
                         .drawerReorder(group: "accounts", id: account.id.rawValue, siblings: accountIDs, title: account.name,
                                        dragging: $dragging, move: moveAccount)
                     }
-                    if let account = labelsAccount, !account.labels.isEmpty {
+                    if let account = labelsAccount, !account.labels.isEmpty || account.canCreateLabels {
                         let section = FoldedFolders.section(account.id)
                         let sectionFolded = model.folded.contains(section)
                         foldHeading(account.name, folded: sectionFolded) { model.toggleFolded(section) }
@@ -121,8 +132,9 @@ struct FoldersDrawer: View {
                                                    siblings: siblings, title: row.title, identifies: false, dragging: $dragging) { id, target in
                                         moveLabel(id, to: target, account: account)
                                     }
-
+                                    .contextMenu { folderMenu(row.label, account: account) }
                             }
+                            if account.canCreateLabels { newLabelRow(account) }
                         }
                     }
                 }
@@ -133,12 +145,53 @@ struct FoldersDrawer: View {
         .padding(.horizontal, 10)
     }
 
-    /// The account whose labels show: the one open, else the first that has labels.
+    /// The account whose labels show: the one open, else the first that has labels, else the
+    /// first where one can be made.
     private var labelsAccount: Account? {
         let accounts = self.accounts
         switch model.place {
         case .inbox(let a), .label(let a, _): return accounts.first { $0.id == a }
-        default: return accounts.first { !$0.labels.isEmpty }
+        default: return accounts.first { !$0.labels.isEmpty } ?? accounts.first(where: \.canCreateLabels)
+        }
+    }
+
+    /// "New folder" (IMAP) or "New label" (Gmail), quiet under the account's folders.
+    private func newLabelRow(_ account: Account) -> some View {
+        Button {
+            askName(LabelNaming(account: account, label: nil))
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(Words.newLabel(account.kind))
+                    .inboxFont(.row)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(palette.faint)
+            .padding(.leading, 44)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Words.newLabel(account.kind))
+        .accessibilityIdentifier("drawer-new-label-\(account.id.rawValue)")
+    }
+
+    /// A folder's long press: Rename and Delete, where the account allows them.
+    @ViewBuilder private func folderMenu(_ label: MailLabel, account: Account) -> some View {
+        if account.canEditLabels {
+            Button {
+                askName(LabelNaming(account: account, label: label))
+            } label: {
+                Label(Words.rename, systemImage: "pencil")
+            }
+            .accessibilityIdentifier("drawer-rename-\(label.id.rawValue)")
+            Button(role: .destructive) {
+                deleting = LabelNaming(account: account, label: label)
+            } label: {
+                Label(Words.delete, systemImage: Glyph.trash.rawValue)
+            }
+            .accessibilityIdentifier("drawer-delete-\(label.id.rawValue)")
         }
     }
 
@@ -269,6 +322,79 @@ struct FoldersDrawer: View {
         case .spam: .spam
         case .trash: .trash
         }
+    }
+}
+
+/// The drawer's questions: a folder or label's name (new, or renamed), and whether to delete one.
+private struct LabelAlerts: ViewModifier {
+    let model: InboxModel
+    @Binding var naming: LabelNaming?
+    @Binding var typedName: String
+    @Binding var deleting: LabelNaming?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
+                   presenting: naming) { asked in
+                nameField(asked)
+                Button(Words.cancel, role: .cancel) { naming = nil }
+                Button(asked.label == nil ? Words.create : Words.rename) { confirmName(asked) }
+                    .disabled(typedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("label-name-confirm")
+            }
+            .alert(deleteTitle, isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { asked in
+                Button(Words.cancel, role: .cancel) { deleting = nil }
+                Button(Words.delete, role: .destructive) { confirmDelete(asked) }
+                    .accessibilityIdentifier("label-delete-confirm")
+            } message: { asked in
+                Text(Words.deleteLabelLine(asked.account.kind))
+            }
+    }
+
+    private var deleteTitle: String {
+        guard let label = deleting?.label else { return "" }
+        return Words.deleteLabelTitle(label.name)
+    }
+
+    @ViewBuilder private func nameField(_ asked: LabelNaming) -> some View {
+        let field = TextField(Words.labelName(asked.account.kind), text: $typedName)
+            .accessibilityIdentifier("label-name-field")
+        #if os(iOS)
+        field.textInputAutocapitalization(.words)
+        #else
+        field
+        #endif
+    }
+
+    private func confirmName(_ asked: LabelNaming) {
+        let name = typedName
+        naming = nil
+        Task {
+            if let label = asked.label {
+                await model.renameLabel(account: asked.account.id, label: label, to: name)
+            } else {
+                await model.createLabel(account: asked.account.id, name: name)
+            }
+        }
+    }
+
+    private func confirmDelete(_ asked: LabelNaming) {
+        deleting = nil
+        guard let label = asked.label else { return }
+        Task { await model.deleteLabel(account: asked.account.id, label: label) }
+    }
+}
+
+/// A folder or label being named (new, or renamed) or deleted.
+struct LabelNaming: Identifiable, Equatable {
+    var account: Account
+    /// Nil: a new one.
+    var label: MailLabel?
+    var id: String { "\(account.id.rawValue)|\(label?.id.rawValue ?? "+")" }
+
+    var title: String {
+        label.map { Words.renameLabel($0.name) } ?? Words.newLabel(account.kind)
     }
 }
 

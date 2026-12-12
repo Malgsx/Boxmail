@@ -870,9 +870,93 @@ public actor LiveMailService: MailService {
         }
     }
 
+    public func setSpam(_ id: InboxUI.ConversationID, spam: Bool) async throws -> UndoToken {
+        try await guarded {
+            let done = try await submit(id, .spam(spam))
+            enqueue(.directory)
+            return done.token
+        }
+    }
+
+    public func setLabel(_ id: InboxUI.ConversationID, label: LabelID, apply: Bool) async throws -> UndoToken {
+        try await guarded {
+            let done = try await submit(id, .label(collection: LiveID.box(label).rawValue, apply: apply))
+            enqueue(.directory)
+            return done.token
+        }
+    }
+
+    // MARK: Folders and labels
+
+    /// The account, writable, with how its labels are spoken of.
+    private func labelAccount(_ id: InboxUI.AccountID) async throws -> (WireAccount, AccountKind) {
+        let page = try await currentDirectory()
+        guard let a = page.accounts.first(where: { $0.id == LiveID.account(id) }) else {
+            throw MailError("That account isn't on your Mac anymore.")
+        }
+        if LiveMap.readOnly(a) { throw MailError(Words.readOnlyLine) }
+        return (a, LiveMap.kind(a))
+    }
+
+    /// A label command, its failures worded for labels.
+    private func labelChange(kind: AccountKind, _ work: () async throws -> (undo: Int64, label: BoxID)) async throws -> (undo: Int64, label: BoxID) {
+        do {
+            let done = try await work()
+            enqueue(.directory, .list)
+            return done
+        } catch {
+            if error is CancellationError || Admission.lost(error) { throw error }
+            throw LiveMap.labelError(error, kind: kind, mac: mac)
+        }
+    }
+
+    private static func cleanName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func createLabel(account: InboxUI.AccountID, name: String) async throws -> MailLabel {
+        try await guarded {
+            let (a, kind) = try await labelAccount(account)
+            let clean = Self.cleanName(name)
+            guard !clean.isEmpty else { throw MailError(Words.badLabelName(kind)) }
+            // The engine reads "/" in an IMAP folder's name as nesting, and refuses it.
+            if kind == .imap, clean.contains("/") { throw MailError(Words.slashInFolder) }
+            let done = try await labelChange(kind: kind) { try await client.createLabel(account: a.id, name: clean) }
+            let leaf = clean.split(separator: "/").last.map(String.init)
+            return MailLabel(id: LiveID.label(done.label), name: clean, depth: max(0, clean.split(separator: "/").count - 1),
+                             leaf: leaf == clean ? nil : leaf)
+        }
+    }
+
+    @discardableResult
+    public func renameLabel(account: InboxUI.AccountID, label: LabelID, to name: String) async throws -> UndoToken {
+        try await guarded {
+            let (a, kind) = try await labelAccount(account)
+            let clean = Self.cleanName(name)
+            guard !clean.isEmpty else { throw MailError(Words.badLabelName(kind)) }
+            if kind == .imap, clean.contains("/") { throw MailError(Words.slashInFolder) }
+            let done = try await labelChange(kind: kind) {
+                try await client.renameLabel(account: a.id, label: LiveID.box(label), name: clean)
+            }
+            // UndoLabel works on Gmail labels only; IMAP folder rename is immediate without undo.
+            return kind == .google ? LiveID.labelUndo(done.undo) : .noChange
+        }
+    }
+
+    @discardableResult
+    public func deleteLabel(account: InboxUI.AccountID, label: LabelID) async throws -> UndoToken {
+        try await guarded {
+            let (a, kind) = try await labelAccount(account)
+            let done = try await labelChange(kind: kind) { try await client.deleteLabel(account: a.id, label: LiveID.box(label)) }
+            return kind == .google ? LiveID.labelUndo(done.undo) : .noChange
+        }
+    }
+
     public func undo(_ token: UndoToken) async throws {
         try await guarded {
-            if let op = LiveID.operation(token) {
+            if let undo = LiveID.labelOperation(token) {
+                _ = try await client.undoLabel(undo)
+            } else if let op = LiveID.operation(token) {
                 try await client.undoMail(op)
             } else if let op = LiveID.localOperation(token) {
                 let answer = try await client.send(.undo(op))

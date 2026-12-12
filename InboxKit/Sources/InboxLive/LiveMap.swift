@@ -263,7 +263,8 @@ enum LiveMap {
                        senders: s.participants.isEmpty ? f.sender : s.participants,
                        messageCount: max(1, f.messages), subject: subject(f.subject), preview: HTMLText.previewLine(f.preview),
                        date: Date(ms: f.date), unread: f.unread, starred: f.starred, hasAttachment: f.attachment,
-                       hasDraft: f.draft, readOnly: account.map(readOnly) ?? false)
+                       hasDraft: f.draft, readOnly: account.map(readOnly) ?? false,
+                       labelIDs: Set(s.mailboxes.map(LiveID.label)))
     }
 
     /// "To Ana" (the demo's and the mockup's wording for a draft's row).
@@ -405,7 +406,8 @@ enum LiveMap {
         return Conversation(id: LiveID.conversation(page.key), subject: subject(page.title),
                             accountID: LiveID.account(page.key.account), accountName: name, accountLetter: letter(name),
                             readOnly: account.map(readOnly) ?? false, starred: messages.contains { $0.header.starred },
-                            messages: messages.map { message($0, own: own, failure: failures[$0.id], offline: offline, html: bodies[$0.id]) })
+                            messages: messages.map { message($0, own: own, failure: failures[$0.id], offline: offline, html: bodies[$0.id]) },
+                            labelIDs: Set(messages.flatMap(\.header.mailboxes).map(LiveID.label)))
     }
 
     // MARK: Drafts
@@ -509,6 +511,26 @@ enum LiveMap {
             }
         case .unknown: return "Your Mac couldn't do that."
         }
+    }
+
+    /// A label or folder change that didn't happen, in a sentence (upstream words.rs
+    /// `label_failed`); anything else as `mailError`.
+    static func labelError(_ error: any Error, kind: AccountKind, mac: String?) -> MailError {
+        if case InboxError.fault(let f) = error {
+            switch f {
+            case .provider(let p):
+                let reason = p.reason
+                if reason == "labelsGmailOnly" { return MailError(Words.labelsUnsupported) }
+                if reason == "modifyScopeRequired" { return MailError(Words.readOnlyLine) }
+                if p.status == 409 || reason.contains("xists") || reason.contains("onflict") { return MailError(Words.labelExists(kind)) }
+                let r = reason.lowercased()
+                if r.contains("notempty") || r.contains("nonempty") || r.contains("haschildren") { return MailError(Words.folderNotEmpty) }
+            case .invalid: return MailError(Words.badLabelName(kind))
+            case .stale: return MailError(Words.labelGone(kind))
+            default: break
+            }
+        }
+        return mailError(error, mac: mac)
     }
 
     static let pairAgain = "This iPhone isn't connected to your Mac anymore. Connect it again."

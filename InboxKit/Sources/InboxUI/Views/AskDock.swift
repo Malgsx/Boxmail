@@ -16,7 +16,7 @@ struct AskField: View {
     let send: () -> Void
     @Environment(\.palette) private var palette
 
-    private var ready: Bool { AskLimit.prepared(text) != nil && !model.isRunning }
+    private var ready: Bool { AskLimit.prepared(text) != nil }
     private var over: Int { AskLimit.over(text) }
 
     var body: some View {
@@ -29,10 +29,8 @@ struct AskField: View {
                 .padding(.leading, 18)
                 .padding(.trailing, text.isEmpty && trailing == nil ? 18 : 0)
                 .padding(.vertical, 14)
-                .disabled(model.isRunning)
-                .opacity(model.isRunning ? 0.55 : 1)
                 .accessibilityIdentifier(fieldID)
-                .accessibilityHint(model.isRunning ? Words.askWaiting : (hint ?? ""))
+                .accessibilityHint(model.isRunning ? "Send to queue after the current request." : (hint ?? ""))
             if !text.isEmpty {
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill")
@@ -114,6 +112,14 @@ struct AskDock: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+            if !model.queue.isEmpty {
+                Button { model.openThread() } label: {
+                    Label("\(model.queue.count) queued", systemImage: "clock")
+                        .inboxFont(.small, weight: 500)
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("ask-queue")
+            }
             HStack(alignment: .bottom, spacing: 10) {
                 AskField(model: model, text: $model.draft, focused: $focused, trailing: trailing,
                          hint: selecting ? Words.askAboutSelected : nil, send: send)
@@ -174,7 +180,7 @@ struct AskDock: View {
 
     private func send() {
         let typed = model.draft
-        guard AskLimit.prepared(typed) != nil, !model.isRunning else { return }
+        guard AskLimit.prepared(typed) != nil else { return }
         model.draft = ""
         focused = false
         Task { await model.submit(typed) }

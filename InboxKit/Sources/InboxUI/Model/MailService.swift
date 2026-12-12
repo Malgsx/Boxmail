@@ -23,6 +23,19 @@ public protocol MailService: Sendable {
     func trash(_ id: ConversationID) async throws -> UndoToken
     /// File under a label (a folder): out of where it is, into it. The token undoes it.
     func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken
+    /// To Spam (`spam`), or out of it back to the Inbox. The token undoes it.
+    func setSpam(_ id: ConversationID, spam: Bool) async throws -> UndoToken
+    /// A label on or off, leaving the conversation where it is otherwise (it stays in the
+    /// Inbox). The token undoes it.
+    func setLabel(_ id: ConversationID, label: LabelID, apply: Bool) async throws -> UndoToken
+    /// A new folder (IMAP) or label (Gmail) in an account.
+    func createLabel(account: AccountID, name: String) async throws -> MailLabel
+    /// A new name for a folder or label. The token undoes it.
+    @discardableResult
+    func renameLabel(account: AccountID, label: LabelID, to name: String) async throws -> UndoToken
+    /// A folder or label gone. The token undoes it.
+    @discardableResult
+    func deleteLabel(account: AccountID, label: LabelID) async throws -> UndoToken
     func undo(_ token: UndoToken) async throws
     func search(_ query: String, limit: Int) async throws -> [ListRow]
     /// A new draft: blank, or a reply or forward of a conversation (to, from, subject and the
@@ -51,6 +64,23 @@ public extension MailService {
 
     func move(_ id: ConversationID, to label: LabelID) async throws -> UndoToken {
         throw MailError(Words.cantMove)
+    }
+    func setSpam(_ id: ConversationID, spam: Bool) async throws -> UndoToken {
+        throw MailError(Words.cantChangeHere)
+    }
+    func setLabel(_ id: ConversationID, label: LabelID, apply: Bool) async throws -> UndoToken {
+        throw MailError(Words.cantChangeHere)
+    }
+    func createLabel(account: AccountID, name: String) async throws -> MailLabel {
+        throw MailError(Words.labelsUnsupported)
+    }
+    @discardableResult
+    func renameLabel(account: AccountID, label: LabelID, to name: String) async throws -> UndoToken {
+        throw MailError(Words.labelsUnsupported)
+    }
+    @discardableResult
+    func deleteLabel(account: AccountID, label: LabelID) async throws -> UndoToken {
+        throw MailError(Words.labelsUnsupported)
     }
     func attach(to draft: Draft, name: String, mime: String, data: Data) async throws -> Draft {
         throw MailError("Files can't be added here.")

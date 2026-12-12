@@ -439,6 +439,14 @@ public final class ConversationModel {
         guard let c = conversation else { return nil }
         return ListRow(id: c.id, accountID: c.accountID, accountLetter: c.accountLetter, senders: "", messageCount: c.messages.count,
                        subject: c.subject, preview: "", date: c.messages.last?.date ?? .distantPast,
-                       unread: c.messages.contains(where: \.unread), starred: c.starred, readOnly: c.readOnly)
+                       unread: c.messages.contains(where: \.unread), starred: c.starred, readOnly: c.readOnly,
+                       labelIDs: c.labelIDs)
+    }
+
+    /// A label shown on or off at once, before the Mac's answer (InboxModel.toggleLabel).
+    func showLabel(_ label: LabelID, applied: Bool) {
+        guard var c = conversation else { return }
+        if applied { c.labelIDs.insert(label) } else { c.labelIDs.remove(label) }
+        conversation = c
     }
 }

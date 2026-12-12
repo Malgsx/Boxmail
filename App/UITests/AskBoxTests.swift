@@ -52,7 +52,7 @@ final class AskBoxTests: XCTestCase {
         capture("ask-3a-waiting", in: app)
         XCTAssertTrue(app.staticTexts["ask-request"].label.contains(request), app.staticTexts["ask-request"].label)
         XCTAssertEqual((askField(in: app).value as? String) ?? "", "Ask", "the field didn't clear")
-        XCTAssertFalse(askField(in: app).isEnabled, "the box takes a second request while one runs")
+        XCTAssertTrue(askField(in: app).isEnabled, "typing and dictation must stay available")
         XCTAssertFalse(app.buttons["ask-send"].exists)
         wait(for: status, label: "Working", timeout: 10)
         XCTAssertTrue(linearRow(in: app).exists, "the mail moved before the Mac answered")

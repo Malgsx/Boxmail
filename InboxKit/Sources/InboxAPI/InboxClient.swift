@@ -210,6 +210,33 @@ public final class InboxClient: Sendable {
         }
     }
 
+    // MARK: Labels and folders
+
+    /// A new label (Gmail) or top-level folder (IMAP). Returns the change's undo and the label's
+    /// box id.
+    public func createLabel(account: AccountID, name: String) async throws -> (undo: Int64, label: BoxID) {
+        try await labelAnswer(.createLabel(account: account, name: name))
+    }
+
+    /// Renames a Gmail label (nested labels move with it).
+    public func renameLabel(account: AccountID, label: BoxID, name: String) async throws -> (undo: Int64, label: BoxID) {
+        try await labelAnswer(.renameLabel(account: account, label: label, name: name))
+    }
+
+    /// Deletes a Gmail label; its conversations lose only this label.
+    public func deleteLabel(account: AccountID, label: BoxID) async throws -> (undo: Int64, label: BoxID) {
+        try await labelAnswer(.deleteLabel(account: account, label: label))
+    }
+
+    /// Takes a label change back by its undo.
+    public func undoLabel(_ undo: Int64) async throws -> (undo: Int64, label: BoxID) {
+        try await labelAnswer(.undoLabel(undo))
+    }
+
+    private func labelAnswer(_ command: Command) async throws -> (undo: Int64, label: BoxID) {
+        try await expect(command, "Label") { if case .label(let undo, let label) = $0 { (undo, BoxID(label)) } else { nil } }
+    }
+
     public func undoMail(_ op: OperationID) async throws {
         let answer = try await send(.undoMail(op))
         switch answer {

@@ -67,6 +67,11 @@ struct SettingsSheet: View {
                         Text("Couldn't load accounts from your Mac.").foregroundStyle(.secondary)
                     }
                 }
+                if session.phase == .mail {
+                    NavigationLink("Gmail & Google Workspace") {
+                        GoogleAccessView(session: session)
+                    }
+                }
                 NotificationsSection(accounts: accounts.wrappedValue)
                 if BoxMailApp.feedbackOn(session) {
                     // Also here: the dock's button goes with the Ask bar, which can be off.
@@ -296,6 +301,61 @@ struct ProfilePictureRow: View {
                 problem.wrappedValue = !(data.map { ProfilePictures.shared.set($0, for: account.id) } ?? false)
                 picked.wrappedValue = nil
             }
+        }
+    }
+}
+
+
+/// Read capabilities from the paired service. Gmail over IMAP and Google OAuth
+/// may have the same address but very different mailbox and sending rights.
+private struct GoogleAccessView: View {
+    let session: AppSession
+    @State private var accounts: [Account] = []
+    @State private var loading = true
+    @State private var failed = false
+
+    var body: some View {
+        Form {
+            Section {
+                if loading {
+                    ProgressView("Checking your Mac…")
+                } else if failed {
+                    Text("Couldn’t check access on your Mac.")
+                } else if accounts.isEmpty {
+                    Text("No Google accounts connected.")
+                }
+                ForEach(accounts) { account in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(account.address).font(.headline)
+                        LabeledContent("Connection", value: account.kind == .google ? "Google" : "IMAP")
+                        LabeledContent("Mailbox", value: account.readOnly ? "Read only" : "Read and write")
+                        LabeledContent("Sending", value: account.canSend ? "Available" : "Unavailable")
+                    }
+                }
+                Button("Check again") { Task { await refresh() } }.disabled(loading)
+            } header: { Text("On your paired Mac") }
+            Section("Connect on your Mac") {
+                Text("Add a Google account on your Mac. Sign in with Google and allow Box Mail to read and manage your mail. Then check access here.")
+                Text("If you already use IMAP, signing in with Google is a separate connection. Your Workspace administrator may need to allow access.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Google access")
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        loading = true
+        defer { loading = false }
+        do {
+            accounts = try await session.service.directory().accounts.filter {
+                !$0.synthetic && ($0.kind == .google || $0.address.lowercased().hasSuffix("@gmail.com")
+                    || $0.address.lowercased().hasSuffix("@googlemail.com"))
+            }
+            failed = false
+        } catch {
+            accounts = []
+            failed = true
         }
     }
 }

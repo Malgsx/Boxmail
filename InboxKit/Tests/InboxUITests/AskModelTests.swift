@@ -94,15 +94,41 @@ final class Reloads {
         #expect(m.phase == .idle)
     }
 
-    @Test func oneRequestAtATime() async throws {
-        let asker = ScriptedAsker(statuses: [.success(.init(state: .working))])
-        let m = model(asker)
-        #expect(await m.submit("first"))
-        #expect(await m.submit("second") == false)
+    @Test func queuedAsksRunInOrderWithOriginalScreenAndNoBlindApproval() async throws {
+        let asker = ScriptedAsker(statuses: [.success(.init(state: .done, answer: "Move two messages?")),
+                                             .success(.init(state: .failed)), .success(.init(state: .done))])
+        let m = AskModel(asker: asker)
+        await m.submit("first")
+        m.context = { AskContext(screen: .list, title: "Inbox", account: nil, tab: nil, selected: false, items: []) }
+        m.openThread()
+        m.context = { nil }
+        #expect(await m.submit("yes", fromThread: true))
+        await m.submit("cancel me")
+        await m.submit("last")
+        m.cancelQueued(m.queue[1].id)
         #expect(await asker.sent.count == 1)
         #expect(await m.submit("   ") == false)
+        await m.follow()
+        #expect(await asker.sent.map(\.1) == ["first", "yes"])
+        #expect(await asker.contexts[1]?.title == "Inbox")
+        #expect(await asker.attachments[1].earlier.isEmpty)
+        await m.follow()
+        #expect(await asker.sent.map(\.1) == ["first", "yes", "last"])
+        await m.follow()
+        #expect(!m.isRunning && m.queue.isEmpty)
+        #expect(m.history.count == 3 && m.history.allSatisfy { $0.outcome != nil })
     }
 
+    @Test func noOverlapWhenTheMacStopsAnswering() async {
+        let asker = ScriptedAsker(statuses: [.success(.init(state: .working))])
+        let m = AskModel(asker: asker, timeout: .zero)
+        await m.submit("first")
+        await m.submit("second")
+        await m.follow()
+        #expect(await asker.sent.count == 1)
+        #expect(m.queue.isEmpty)
+        #expect(m.history.last?.request == "second" && m.history.last?.outcome != nil)
+    }
     @Test func emptyOrTooLongIsNotSent() async throws {
         let asker = ScriptedAsker(statuses: [.success(.init(state: .working))])
         let m = model(asker)

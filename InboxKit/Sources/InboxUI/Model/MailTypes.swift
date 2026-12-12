@@ -10,6 +10,8 @@ public enum AccountKind: String, Sendable, Hashable, CaseIterable {
     public var displayName: String { self == .google ? "Google" : "IMAP" }
     /// What a sentence calls the account's server: "Gmail", or "the server" (words.rs `server_of`).
     public var serverName: String { self == .google ? "Gmail" : "the server" }
+    /// What its labels are called in a sentence: "label" on Gmail, "folder" on IMAP.
+    public var labelNoun: String { self == .google ? "label" : "folder" }
 }
 
 /// An account that isn't syncing (upstream `Account.trouble`).
@@ -91,6 +93,13 @@ public struct Account: Identifiable, Sendable, Hashable {
 
     /// The chip's letter.
     public var letter: String { name.first.map { String($0).uppercased() } ?? "?" }
+
+    /// A new folder (IMAP) or label (Gmail) can be made from here.
+    public var canCreateLabels: Bool { !readOnly }
+    /// Its folders (IMAP) or labels (Gmail) can be renamed and deleted from here.
+    public var canEditLabels: Bool { !readOnly }
+    /// A conversation can carry several labels at once and keep its place in the Inbox: Gmail's.
+    public var canApplyLabels: Bool { !readOnly && kind == .google }
 }
 
 /// Where the list is: one place at a time.
@@ -204,10 +213,14 @@ public struct ListRow: Identifiable, Sendable, Hashable {
     public var hasDraft: Bool
     /// Its account is read-only: no swipe, no changes offered.
     public var readOnly: Bool
+    /// The mailboxes and labels its messages are in (the account's labels among them carry a
+    /// check in the Labels menu).
+    public var labelIDs: Set<LabelID>
 
     public init(id: ConversationID, accountID: AccountID, accountLetter: String, senders: String, messageCount: Int,
                 subject: String, preview: String, date: Date, unread: Bool, starred: Bool = false,
-                hasAttachment: Bool = false, draftID: DraftID? = nil, hasDraft: Bool = false, readOnly: Bool = false) {
+                hasAttachment: Bool = false, draftID: DraftID? = nil, hasDraft: Bool = false, readOnly: Bool = false,
+                labelIDs: Set<LabelID> = []) {
         self.id = id
         self.accountID = accountID
         self.accountLetter = accountLetter
@@ -222,6 +235,7 @@ public struct ListRow: Identifiable, Sendable, Hashable {
         self.draftID = draftID
         self.hasDraft = hasDraft
         self.readOnly = readOnly
+        self.labelIDs = labelIDs
     }
 }
 
@@ -346,9 +360,11 @@ public struct Conversation: Identifiable, Sendable, Hashable {
     public var starred: Bool
     /// Oldest first.
     public var messages: [Message]
+    /// The mailboxes and labels any of its messages are in.
+    public var labelIDs: Set<LabelID>
 
     public init(id: ConversationID, subject: String, accountID: AccountID, accountName: String, accountLetter: String,
-                readOnly: Bool, starred: Bool, messages: [Message]) {
+                readOnly: Bool, starred: Bool, messages: [Message], labelIDs: Set<LabelID> = []) {
         self.id = id
         self.subject = subject
         self.accountID = accountID
@@ -357,6 +373,7 @@ public struct Conversation: Identifiable, Sendable, Hashable {
         self.readOnly = readOnly
         self.starred = starred
         self.messages = messages
+        self.labelIDs = labelIDs
     }
 
     /// Who a reply goes to: the newest message not from the person.

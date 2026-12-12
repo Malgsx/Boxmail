@@ -252,6 +252,17 @@ struct SelectionFooter: View {
                         }
                         .accessibilityIdentifier("move-selection")
                     }
+                    if let spam = model.selectionSpamAction {
+                        Button {
+                            Task { await model.applySelection(.spam(spam)) }
+                        } label: {
+                            Label(spam ? Words.markSpam : Words.notSpam,
+                                  systemImage: spam ? Glyph.spam.rawValue : Glyph.inbox.rawValue)
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel(spam ? Words.markSpam : Words.notSpam)
+                        .accessibilityIdentifier(spam ? "spam-selection" : "not-spam-selection")
+                    }
                     Button(role: .destructive) {
                         Task { await model.applySelection(.delete) }
                     } label: {
@@ -394,6 +405,11 @@ struct RowList: View {
                     Button(row.unread ? Words.markRead : Words.markUnread) { Task { await model.setRead(row.id, read: row.unread) } }
                     Button(row.starred ? Words.unstar : Words.star) { Task { await model.setStarred(row.id, starred: !row.starred) } }
                     Button(Words.markDone) { Task { await model.archive(row.id, subject: row.subject) } }
+                    if let spam = model.spamAction(for: row) {
+                        Button(spam ? Words.markSpam : Words.notSpam) {
+                            Task { await model.setSpam(row.id, spam: spam, subject: row.subject) }
+                        }
+                    }
                     Button(Words.delete) { Task { await model.trash(row.id, subject: row.subject) } }
                 }
         } else {
@@ -463,11 +479,63 @@ struct RowList: View {
             }
             .accessibilityIdentifier("move-conversation")
         }
+        let labels = model.canSelect(row) ? model.labelTargets(for: row.accountID) : []
+        if !labels.isEmpty {
+            LabelsMenu(labels: labels, applied: row.labelIDs) { label, applied in
+                Task { await model.toggleLabel(row.id, label: label, currentlyApplied: applied) }
+            }
+            .accessibilityIdentifier("labels-conversation")
+        }
+        if let spam = model.spamAction(for: row) {
+            SpamButton(spam: spam) { Task { await model.setSpam(row.id, spam: spam, subject: row.subject) } }
+        }
         Button(role: .destructive) {
             Task { await model.trash(row.id, subject: row.subject) }
         } label: {
             Label(Words.delete, systemImage: Glyph.trash.rawValue)
         }
+    }
+}
+
+/// "Labels": the account's labels, each with a check while the conversation has it. A tap puts
+/// it on or takes it off; the conversation stays where it is (Move is the one that files it away).
+struct LabelsMenu: View {
+    let labels: [MailLabel]
+    let applied: Set<LabelID>
+    let toggle: (MailLabel, Bool) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(labels) { label in
+                let on = applied.contains(label.id)
+                Button {
+                    toggle(label, on)
+                } label: {
+                    if on {
+                        Label(label.name, systemImage: "checkmark")
+                    } else {
+                        Text(label.name)
+                    }
+                }
+                .accessibilityValue(on ? "On" : "Off")
+                .accessibilityIdentifier("label-\(label.id.rawValue)")
+            }
+        } label: {
+            Label(Words.labels, systemImage: "tag")
+        }
+    }
+}
+
+/// "Mark as spam", or in Spam "Not spam".
+struct SpamButton: View {
+    let spam: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(spam ? Words.markSpam : Words.notSpam, systemImage: spam ? Glyph.spam.rawValue : Glyph.inbox.rawValue)
+        }
+        .accessibilityIdentifier(spam ? "spam-conversation" : "not-spam-conversation")
     }
 }
 

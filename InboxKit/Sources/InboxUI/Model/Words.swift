@@ -25,6 +25,36 @@ public enum Words {
     static let cantMove = "Mail can't be moved here."
     static func movedTo(_ name: String) -> String { "Moved to \(name)" }
     static let archived = "Archived"
+    // Spam and labels
+    public static let markSpam = "Mark as spam"
+    public static let notSpam = "Not spam"
+    public static let markedSpam = "Marked as spam"
+    public static let movedToInbox = "Moved to Inbox"
+    public static let labels = "Labels"
+    public static func added(_ name: String) -> String { "Added \(name)" }
+    public static func removed(_ name: String) -> String { "Removed \(name)" }
+    public static let cantChangeHere = "That can't be changed here."
+    // Folders and labels themselves
+    public static func newLabel(_ kind: AccountKind) -> String { kind == .google ? "New label" : "New folder" }
+    public static func labelName(_ kind: AccountKind) -> String { kind == .google ? "Label name" : "Folder name" }
+    public static let create = "Create"
+    public static let rename = "Rename"
+    public static func renameLabel(_ name: String) -> String { "Rename “\(name)”" }
+    public static func deleteLabelTitle(_ name: String) -> String { "Delete “\(name)”?" }
+    public static func deleteLabelLine(_ kind: AccountKind) -> String {
+        kind == .google
+            ? "No mail is deleted. Its conversations lose this label and stay in All Mail."
+            : "The empty folder is removed from the server."
+    }
+    public static func created(_ name: String, _ kind: AccountKind) -> String { "Created \(kind.labelNoun) “\(name)”" }
+    public static func renamedTo(_ name: String) -> String { "Renamed to “\(name)”" }
+    public static func deletedLabel(_ name: String, _ kind: AccountKind) -> String { "Deleted \(kind.labelNoun) “\(name)”" }
+    public static func labelExists(_ kind: AccountKind) -> String { "A \(kind.labelNoun) with that name already exists." }
+    public static let folderNotEmpty = "Empty this folder before deleting it."
+    public static let labelsUnsupported = "This account doesn't support changing folders here."
+    public static func badLabelName(_ kind: AccountKind) -> String { "That name can't be used for a \(kind.labelNoun)." }
+    public static let slashInFolder = "A folder's name can't contain “/”."
+    public static func labelGone(_ kind: AccountKind) -> String { "That \(kind.labelNoun) is gone already." }
     static let select = "Select"
     static func selected(_ count: Int) -> String { "\(count) selected" }
     static func bulkResult(_ action: String, count: Int, unchanged: Int, failed: Int) -> String {

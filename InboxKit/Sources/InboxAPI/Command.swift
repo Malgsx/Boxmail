@@ -30,6 +30,17 @@ public enum Command: Sendable, Hashable, Encodable {
     /// The account's display name. Answers `Configured`.
     case renameAccount(AccountID, name: String)
 
+    // Labels and folders
+    /// Gmail: a new label ("A/B" nests it under A). IMAP: a new top-level folder. A name in use
+    /// is Provider "labelExists". Answers `Label { undo, label }`.
+    case createLabel(account: AccountID, name: String)
+    /// Gmail: rename a label (`label`: its full `BoxInfo.id`). Answers `Label`.
+    case renameLabel(account: AccountID, label: BoxID, name: String)
+    /// Gmail: delete a label; its conversations keep everything else. Answers `Label`.
+    case deleteLabel(account: AccountID, label: BoxID)
+    /// Undo a label change by its `undo`. Answers `Label`.
+    case undoLabel(Int64)
+
     // Acting
     case submitMail(ConversationKey, scope: BoxID, revision: UInt64, action: MailAction)
     case submitMailKeys(scope: BoxID, revision: UInt64, action: MailAction, keys: [ConversationKey])
@@ -94,6 +105,10 @@ public enum Command: Sendable, Hashable, Encodable {
         case .people: return "People"
         case .checkNow: return "CheckNow"
         case .renameAccount: return "RenameAccount"
+        case .createLabel: return "CreateLabel"
+        case .renameLabel: return "RenameLabel"
+        case .deleteLabel: return "DeleteLabel"
+        case .undoLabel: return "UndoLabel"
         case .submitMail: return "SubmitMail"
         case .submitMailKeys: return "SubmitMailKeys"
         case .submitMailAll: return "SubmitMailAll"
@@ -159,6 +174,14 @@ public enum Command: Sendable, Hashable, Encodable {
             try encoder.encodeVariant(n, account)
         case .renameAccount(let account, let name):
             try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(name, "name") }
+        case .createLabel(let account, let name):
+            try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(name, "name") }
+        case .renameLabel(let account, let label, let name):
+            try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(label, "label"); try f.put(name, "name") }
+        case .deleteLabel(let account, let label):
+            try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(label, "label") }
+        case .undoLabel(let undo):
+            try encoder.encodeVariant(n, undo)
         case .submitMail(let key, let scope, let revision, let action):
             try encoder.encodeVariant(n) { f in
                 try f.put(key, "key"); try f.put(scope, "scope"); try f.put(revision, "revision"); try f.put(action, "action")

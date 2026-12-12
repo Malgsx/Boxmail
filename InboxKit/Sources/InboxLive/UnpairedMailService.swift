@@ -17,6 +17,11 @@ public struct UnpairedMailService: MailService {
     public func setStarred(_ id: InboxUI.ConversationID, starred: Bool) async throws { throw Self.refusal }
     public func archive(_ id: InboxUI.ConversationID) async throws -> UndoToken { throw Self.refusal }
     public func trash(_ id: InboxUI.ConversationID) async throws -> UndoToken { throw Self.refusal }
+    public func setSpam(_ id: InboxUI.ConversationID, spam: Bool) async throws -> UndoToken { throw Self.refusal }
+    public func setLabel(_ id: InboxUI.ConversationID, label: LabelID, apply: Bool) async throws -> UndoToken { throw Self.refusal }
+    public func createLabel(account: InboxUI.AccountID, name: String) async throws -> MailLabel { throw Self.refusal }
+    public func renameLabel(account: InboxUI.AccountID, label: LabelID, to name: String) async throws -> UndoToken { throw Self.refusal }
+    public func deleteLabel(account: InboxUI.AccountID, label: LabelID) async throws -> UndoToken { throw Self.refusal }
     public func undo(_ token: UndoToken) async throws { throw Self.refusal }
     public func search(_ query: String, limit: Int) async throws -> [ListRow] { throw Self.refusal }
     public func newDraft(_ kind: DraftKind) async throws -> InboxUI.Draft { throw Self.refusal }

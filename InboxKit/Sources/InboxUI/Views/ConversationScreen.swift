@@ -93,6 +93,24 @@ struct ConversationScreen: View {
                         Divider()
                         Button { Task { await model.toggleStar() } } label: { Label(c.starred ? Words.unstar : Words.star, systemImage: Glyph.star.rawValue) }
                         Button { Task { await model.markUnread() } } label: { Label(Words.markUnread, systemImage: Glyph.allMail.rawValue) }
+                        let targets = inbox.moveTargets(for: c.accountID)
+                        if !targets.isEmpty {
+                            Menu {
+                                ForEach(targets) { label in
+                                    Button(label.name) { Task { await inbox.move(c.id, to: label, subject: c.subject) } }
+                                }
+                            } label: {
+                                Label(Words.moveTo, systemImage: "folder")
+                            }
+                        }
+                        let labels = inbox.labelTargets(for: c.accountID)
+                        if !labels.isEmpty {
+                            LabelsMenu(labels: labels, applied: c.labelIDs) { label, applied in
+                                Task { await inbox.toggleLabel(c.id, label: label, currentlyApplied: applied) }
+                            }
+                        }
+                        let spam = inbox.place != .spam
+                        SpamButton(spam: spam) { Task { await inbox.setSpam(c.id, spam: spam, subject: c.subject) } }
                     }
                     ConversationMenuExtras(conversation: c)
                 } label: {

@@ -15,6 +15,9 @@ public enum Answer: Sendable, Hashable, Decodable {
     /// A mail action's operation: pass it to `UndoMail`.
     case action(OperationID)
     case bulk(op: OperationID, conversations: Int)
+    /// A label change made (`CreateLabel`, `RenameLabel`, `DeleteLabel`, `UndoLabel`): undo it
+    /// with `UndoLabel(undo)`; `label` is the label's full box id.
+    case label(undo: Int64, label: String)
     case noChange
     case undone
     case configured
@@ -59,6 +62,9 @@ public enum Answer: Sendable, Hashable, Decodable {
         case "Bulk":
             let f = try v.fields()
             self = .bulk(op: try f.req("op"), conversations: try f.get("conversations", 0))
+        case "Label":
+            let f = try v.fields()
+            self = .label(undo: try f.req("undo"), label: try f.get("label", ""))
         case "Count": self = .count(try v.value())
         case "Located": self = .located(try v.value())
         case "Summaries": self = .summaries(try v.value())
@@ -89,6 +95,7 @@ public enum Answer: Sendable, Hashable, Decodable {
         case .body: return "Body"
         case .action: return "Action"
         case .bulk: return "Bulk"
+        case .label: return "Label"
         case .noChange: return "NoChange"
         case .undone: return "Undone"
         case .configured: return "Configured"

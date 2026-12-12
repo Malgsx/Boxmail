@@ -104,6 +104,19 @@ struct AskThreadSheet: View {
                                         showsFeedbackLink: exchange.id == lastFinishedAsk)
                             .id(exchange.id)
                     }
+                    ForEach(model.queue) { item in
+                        HStack {
+                            Spacer(minLength: 28)
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(item.text).inboxFont(.row)
+                                Text("Queued").inboxFont(.small).foregroundStyle(palette.muted)
+                            }
+                            Button { model.cancelQueued(item.id) } label: {
+                                Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Remove from queue: \(item.text)")
+                        }
+                    }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 12)
@@ -115,6 +128,9 @@ struct AskThreadSheet: View {
             // A tap on the conversation puts the keyboard away (selecting text still works: that's
             // a long press).
             .simultaneousGesture(TapGesture().onEnded { focused = false })
+            .onChange(of: model.queue) { _, _ in
+                withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("end", anchor: .bottom) }
+            }
             .onChange(of: model.history) { _, _ in
                 withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("end", anchor: .bottom) }
             }
@@ -126,7 +142,7 @@ struct AskThreadSheet: View {
 
     private func send() {
         let typed = text
-        guard AskLimit.prepared(typed) != nil, !model.isRunning else { return }
+        guard AskLimit.prepared(typed) != nil else { return }
         text = ""
         Task { await model.submit(typed, fromThread: true) }
     }
