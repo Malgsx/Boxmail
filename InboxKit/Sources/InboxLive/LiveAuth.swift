@@ -59,6 +59,29 @@ enum Admission {
     }
 }
 
+/// Whether a failure means nothing answered at the Mac's address (or only a tunnel with no Mac
+/// behind it): the app checks, then may move to another of the person's Macs. A refusal (401,
+/// 403), a fault, a phone with no network at all, and a request that was cancelled are not.
+enum Reach {
+    static func lost(_ error: any Error) -> Bool {
+        switch error {
+        case InboxError.transport(let inner), InboxError.tokenUnavailable(let inner):
+            return lost(inner)
+        case InboxError.unavailable:
+            return true
+        case InboxError.httpStatus(let status, _):
+            return status >= 502 && status <= 599
+        case AuthError.networkFailure:
+            return true
+        case let url as URLError:
+            return [.timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .dnsLookupFailed,
+                    .badServerResponse, .secureConnectionFailed, .resourceUnavailable].contains(url.code)
+        default:
+            return false
+        }
+    }
+}
+
 /// Wraps the HTTP so a 401 is answered once: the rejected bearer goes to `LiveAuth.renew` and the
 /// same request is sent again with the replacement. A 401 means the service refused the request
 /// before running it (api.md, "Ending a session"), so sending it again does nothing twice. A second

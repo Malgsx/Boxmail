@@ -7,9 +7,10 @@ import InboxUI
 /// a conversation's sent messages were opened. Same address, bearer and renewal as the rest of
 /// the Mac's API.
 public actor ReceiptClient: ReceiptSource {
-    public nonisolated let baseURL: URL
-    private let auth: any LiveAuth
-    private let transport: any HTTPTransport
+    /// The Mac in use; another after `rebind`.
+    public private(set) var baseURL: URL
+    private var auth: any LiveAuth
+    private var transport: any HTTPTransport
     /// What the Mac last said it can do: `ask_by_default` goes only to a Mac that lists "mdn"
     /// (an older one refuses a field it doesn't know with a 400).
     private var signals: [String]?
@@ -18,6 +19,15 @@ public actor ReceiptClient: ReceiptSource {
         self.baseURL = baseURL
         self.auth = auth
         self.transport = RenewingTransport(inner: transport, auth: auth)
+    }
+
+    /// Goes on at another of the person's Macs, with its own session there. A request already out
+    /// finishes or fails where it went; nothing is sent again.
+    public func rebind(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
+        self.baseURL = baseURL
+        self.auth = auth
+        self.transport = RenewingTransport(inner: transport, auth: auth)
+        signals = nil
     }
 
     /// Percent-encodes a query value wholly (ids carry ':' and could carry '&', '+' or '=').

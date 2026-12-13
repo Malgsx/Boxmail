@@ -30,11 +30,20 @@ public enum PushClientError: Error, Equatable {
 /// This iPhone's push registration on the paired Mac (`/api/push`): where its notifications go
 /// and what it wants to be told about. The Mac's notifier reads it; signing out removes it there.
 public actor PushClient {
-    public nonisolated let baseURL: URL
-    private let auth: any LiveAuth
-    private let transport: any HTTPTransport
+    /// The Mac in use; another after `rebind`.
+    public private(set) var baseURL: URL
+    private var auth: any LiveAuth
+    private var transport: any HTTPTransport
 
     public init(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
+        self.baseURL = baseURL
+        self.auth = auth
+        self.transport = RenewingTransport(inner: transport, auth: auth)
+    }
+
+    /// Goes on at another of the person's Macs, with its own session there. A request already out
+    /// finishes or fails where it went; nothing is sent again.
+    public func rebind(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
         self.baseURL = baseURL
         self.auth = auth
         self.transport = RenewingTransport(inner: transport, auth: auth)

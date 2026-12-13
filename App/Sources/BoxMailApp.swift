@@ -83,6 +83,10 @@ struct BoxMailApp: App {
             .onChange(of: session.generation) { _, _ in
                 Task { await NotificationCoordinator.shared.sessionChanged() }
             }
+            // Another of the person's Macs is in use: this iPhone's notifications are registered there.
+            .onChange(of: session.macChanges) { _, _ in
+                Task { await NotificationCoordinator.shared.sessionChanged() }
+            }
         }
     }
 

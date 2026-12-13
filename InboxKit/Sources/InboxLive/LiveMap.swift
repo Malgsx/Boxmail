@@ -534,6 +534,8 @@ enum LiveMap {
     }
 
     static let pairAgain = "This iPhone isn't connected to your Mac anymore. Connect it again."
+    /// An operation cut off because the app moved to another of the person's Macs meanwhile.
+    static let macChanged = "Your other Mac took over while this was under way. Check whether it happened, then try again."
 
     /// Anything the client throws, as a sentence the screens show.
     static func mailError(_ error: any Error, mac: String?) -> MailError {

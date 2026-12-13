@@ -51,7 +51,9 @@ private func testDrawerOrder() -> DrawerOrder {
     #expect(session.macAddress == URL(string: "http://127.0.0.1:49790"))
     #expect(await eventuallyOnMain { session.macName == "Studio Mac" })
     #expect(session.hasSavedSession)
-    #expect(await auth.paths == ["POST /auth/connect/…", "GET /api/info", "GET /api/mesh", "POST /api/devices/key"])
+    #expect(await Array(auth.paths.prefix(4)) == ["POST /auth/connect/…", "GET /api/info", "GET /api/mesh", "POST /api/devices/key"])
+    // Then only the roster, read from the Mac now in use.
+    #expect(await auth.paths.dropFirst(4).allSatisfy { $0 == "GET /api/mesh" })
 
     // The next launch finds the pairing.
     let relaunch = makeSession(stores: stores, auth: auth)
@@ -96,7 +98,8 @@ private func testDrawerOrder() -> DrawerOrder {
     #expect(session.phase == .connect)
     #expect(!session.hasSavedSession)
     #expect(try stores.keys.publicKey() == nil)
-    #expect(await auth.paths.count == asked)
+    // Nothing but the roster read that began as the mail opened.
+    #expect(await auth.paths.dropFirst(asked).allSatisfy { $0 == "GET /api/mesh" })
     // And it pairs again from scratch.
     #expect(await session.pair(link: loopbackLink) == nil)
     #expect(session.phase == .mail)

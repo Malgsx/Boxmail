@@ -8,15 +8,19 @@ import InboxUI
 public struct AuthStores: Sendable {
     public var keys: any DeviceKeyStore
     public var sessions: any SessionStore
+    /// The person's Macs as last heard of (`MacRoster`), beside the session.
+    public var roster: any SessionStore
 
-    public init(keys: any DeviceKeyStore, sessions: any SessionStore) {
+    public init(keys: any DeviceKeyStore, sessions: any SessionStore, roster: any SessionStore = InMemorySessionStore()) {
         self.keys = keys
         self.sessions = sessions
+        self.roster = roster
     }
 
     /// The app's: the Keychain, this device only.
     public static func keychain(service: String) -> AuthStores {
-        AuthStores(keys: KeychainDeviceKeyStore(service: service), sessions: KeychainSessionStore(service: service))
+        AuthStores(keys: KeychainDeviceKeyStore(service: service), sessions: KeychainSessionStore(service: service),
+                   roster: KeychainSessionStore(service: service, account: "mesh-roster"))
     }
 
     /// Nothing kept past the process (tests, UI tests).
@@ -26,6 +30,7 @@ public struct AuthStores: Sendable {
 
     /// Forgets the pairing here without asking any Mac.
     func wipe() {
+        try? roster.write(nil)
         try? sessions.write(nil)
         try? keys.deleteKey()
     }
@@ -53,9 +58,9 @@ public final class AppSession {
     /// Changes with `service`.
     public private(set) var generation = 0
     /// The paired Mac's name, once known.
-    public private(set) var macName: String?
+    public internal(set) var macName: String?
     /// The paired Mac's address.
-    public private(set) var macAddress: URL?
+    public internal(set) var macAddress: URL?
     /// One sentence about the last sign-in event worth saying (shown in Settings and on Connect).
     public private(set) var notice: String?
     /// The name this iPhone gives itself when pairing (Inbox's device list shows it).
@@ -69,13 +74,35 @@ public final class AppSession {
     /// Where the Ask window's exchanges are kept: on this iPhone while paired, in memory (empty
     /// at each start) in the demo. Signing out and forgetting the Mac clear it.
     public private(set) var askHistory: AskHistoryStore
+    /// Which of the person's Macs is in use (its server id); nil while not paired.
+    public internal(set) var servingMac: String?
+    /// Why the Mac in use isn't the one this iPhone belongs on, as Settings says it after the
+    /// Mac's name ("backup; your Mac mini isn't answering"); nil on that Mac.
+    public internal(set) var standby: String?
+    /// A sentence when moving to another Mac didn't work for a reason worth saying.
+    public internal(set) var failoverProblem: String?
+    /// Goes up each time another Mac is in use (or the same one again after a try elsewhere):
+    /// this iPhone's notifications are registered there again.
+    public internal(set) var macChanges = 0
+    /// What Settings shows as the Mac paired with: its name, and why when it's a backup.
+    public var pairedWith: String? {
+        guard let macName else { return nil }
+        return standby.map { "\(macName) (\($0))" } ?? macName
+    }
 
-    @ObservationIgnored private let stores: AuthStores
+    @ObservationIgnored let stores: AuthStores
     @ObservationIgnored private let authHTTP: any AuthHTTPClient
-    @ObservationIgnored private let transport: @Sendable (AuthEndpoint) -> any HTTPTransport
+    @ObservationIgnored let transport: @Sendable (AuthEndpoint) -> any HTTPTransport
     @ObservationIgnored private let options: LiveMailService.Options
-    @ObservationIgnored private var manager: SessionManager?
-    @ObservationIgnored private var activeTransport: (any HTTPTransport)?
+    @ObservationIgnored var manager: SessionManager?
+    @ObservationIgnored var activeTransport: (any HTTPTransport)?
+    /// Moving between the person's Macs (AppSession+Macs.swift).
+    @ObservationIgnored let failover: FailoverTiming
+    @ObservationIgnored var roster: MacRoster?
+    @ObservationIgnored var switching = false
+    @ObservationIgnored var lastFailedSwitch: ContinuousClock.Instant?
+    @ObservationIgnored var unansweredMac: String?
+    @ObservationIgnored var watching: Task<Void, Never>?
     @ObservationIgnored private var busy = false
     @ObservationIgnored private let savedAskHistory: AskHistoryStore
     /// The drawer's dragged order, reset with the pairing.
@@ -90,7 +117,9 @@ public final class AppSession {
                 transport: @escaping @Sendable (AuthEndpoint) -> any HTTPTransport = { URLSessionTransport(session: LiveTransport.urlSession(for: $0)) },
                 options: LiveMailService.Options = LiveMailService.Options(),
                 askHistory: AskHistoryStore = .standard,
-                drawerOrder: DrawerOrder = .standard) {
+                drawerOrder: DrawerOrder = .standard,
+                failover: FailoverTiming = FailoverTiming()) {
+        self.failover = failover
         self.drawerOrder = drawerOrder
         self.savedAskHistory = askHistory
         self.askHistory = askHistory
@@ -154,12 +183,17 @@ public final class AppSession {
     private func open(_ endpoint: AuthEndpoint, manager: SessionManager) {
         let auth = SessionAuth(manager: manager, endpoint: endpoint)
         let shared = transport(endpoint)
-        let live = LiveMailService(baseURL: endpoint.baseURL, auth: auth, transport: shared, options: options) { [weak self] in
-            await self?.admissionLost()
-        }
+        let live = LiveMailService(baseURL: endpoint.baseURL, auth: auth, transport: shared, options: options,
+                                   onAdmissionLost: { [weak self] in await self?.admissionLost() },
+                                   onUnreachable: { [weak self] in await self?.macNotAnswering() })
         macAddress = endpoint.baseURL
         macName = nil
         replace(with: live, phase: .mail, transport: shared)
+        roster = MacRosterStore(stores.roster).load()
+        servingMac = endpoint.serverID
+        unansweredMac = nil
+        updateStandby()
+        watchMacs()
         push = PushClient(baseURL: endpoint.baseURL, auth: auth, transport: shared)
         asker = AskClient(baseURL: endpoint.baseURL, auth: auth, transport: shared)
         receipts = ReceiptClient(baseURL: endpoint.baseURL, auth: auth, transport: shared)
@@ -169,7 +203,9 @@ public final class AppSession {
             await live.start()
             let name = await live.macName()
             guard let self, self.generation == generation else { return }
-            self.macName = name
+            if self.macName == nil { self.macName = name }
+            // Then what the Mac says of the others, kept for when it stops answering.
+            await self.considerReturn()
         }
     }
 
@@ -184,7 +220,15 @@ public final class AppSession {
         self.service = service
         self.phase = phase
         generation += 1
-        if phase != .mail { push = nil }
+        watching?.cancel()
+        watching = nil
+        if phase != .mail {
+            push = nil
+            servingMac = nil
+            standby = nil
+            failoverProblem = nil
+            roster = nil
+        }
         asker = nil
         receipts = nil
     }
@@ -282,6 +326,7 @@ public final class AppSession {
         savedAskHistory.clear()
         drawerOrder.reset()
         var said: String?
+        try? stores.roster.write(nil)
         do {
             try await manager.signOut()
         } catch AuthError.remoteSignOutUnconfirmed {
@@ -318,7 +363,7 @@ public final class AppSession {
 
     /// Takes this iPhone's push registration away on the Mac, before the keys and the session go;
     /// gives up after `unregisterTimeout`.
-    private func unregisterPush() async {
+    func unregisterPush() async {
         guard let push else { return }
         let timeout = unregisterTimeout
         await withTaskGroup(of: Void.self) { group in
@@ -342,6 +387,7 @@ public final class AppSession {
         guard let live = service as? LiveMailService else { return }
         if active {
             await live.catchUp()
+            await considerReturn()
         } else {
             await live.suspend()
         }

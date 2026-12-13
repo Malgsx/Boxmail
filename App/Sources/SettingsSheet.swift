@@ -35,9 +35,13 @@ struct SettingsSheet: View {
             Form {
                 Section("Paired with") {
                     if session.phase == .mail || session.phase == .demo {
-                        LabeledContent("Mac", value: macName)
+                        // On a backup Mac: "MacBook Air (backup; your Mac mini isn't answering)".
+                        LabeledContent("Mac", value: session.pairedWith ?? macName)
                         if let address = session.macAddress {
                             LabeledContent("Address", value: address.host() ?? address.absoluteString)
+                        }
+                        if let problem = session.failoverProblem {
+                            Text(problem).font(.footnote).foregroundStyle(.secondary)
                         }
                     } else {
                         Text("No Mac yet.").foregroundStyle(.secondary)

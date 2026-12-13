@@ -84,6 +84,14 @@ struct AuthService: Sendable {
         return view
     }
 
+    /// Whether anything answers at the endpoint: `GET /api/info` with no credential (a 401 is an
+    /// answer). A 5xx is a tunnel or proxy with no Mac behind it.
+    func answers(endpoint: AuthEndpoint) async -> Bool {
+        guard let request = try? request("/api/info", origin: endpoint.origin),
+              let response = try? await send(request, endpoint: endpoint) else { return false }
+        return response.status < 500
+    }
+
     func claim(
         origin: ServiceOrigin, serverID: String, bootstrap: IssuedSession, publicKey: Data
     ) async throws -> IssuedSession {

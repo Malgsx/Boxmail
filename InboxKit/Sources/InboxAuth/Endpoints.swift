@@ -1,15 +1,20 @@
 import Foundation
 import Security
 
-/// The fields of GET /api/mesh needed by authentication. Supply lists obtained over a trusted connection.
+/// The fields of GET /api/mesh needed by authentication and by choosing a Mac. Supply lists
+/// obtained over a trusted connection.
 public struct AuthMesh: Decodable, Sendable {
     public let answeringServerID: String
     public let servers: [Server]
     public let devices: [Device]
+    /// The mesh's id (`m_…`); nil from an older Mac.
+    public let mesh: String?
+    /// Each account's lead Mac and how every Mac stands for it; nil from an older Mac.
+    public let accounts: [Account]?
 
     enum CodingKeys: String, CodingKey {
         case answeringServerID = "self"
-        case servers, devices
+        case servers, devices, mesh, accounts
     }
 
     public struct Server: Decodable, Sendable {
@@ -18,9 +23,12 @@ public struct AuthMesh: Decodable, Sendable {
         public let state: String
         public let addresses: [Address]
         public let protocolVersion: Int
+        public let name: String?
+        /// `desktop` or `portable`.
+        public let kind: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, key, state, addresses
+            case id, key, state, addresses, name, kind
             case protocolVersion = "protocol"
         }
     }
@@ -28,16 +36,46 @@ public struct AuthMesh: Decodable, Sendable {
     public struct Address: Decodable, Sendable {
         public let url: String
         public let trust: String
+        /// `loopback`, `tailnet`, `lan` or `tunnel`.
+        public let via: String?
     }
 
     public struct Device: Decodable, Sendable {
         public let id: String
         public let removedMilliseconds: Int64?
+        /// The device's registered key; nil for a device that signed in with a token alone.
+        public let key: String?
 
         enum CodingKeys: String, CodingKey {
-            case id
+            case id, key
             case removedMilliseconds = "removed_ms"
         }
+    }
+
+    public struct Account: Decodable, Sendable {
+        public let id: String
+        public let lead: String?
+        public let servers: [Standing]?
+    }
+
+    /// How one Mac stands for one account.
+    public struct Standing: Decodable, Sendable {
+        public let server: String
+        /// `lead` or `follow`.
+        public let role: String?
+        public let behindMilliseconds: Int64?
+        /// Present (not null) while the Mac is still copying the account.
+        public let copying: Something?
+
+        enum CodingKeys: String, CodingKey {
+            case server, role, copying
+            case behindMilliseconds = "behind_ms"
+        }
+    }
+
+    /// Any JSON value but null: only whether it is there matters.
+    public struct Something: Decodable, Sendable {
+        public init(from decoder: any Decoder) throws {}
     }
 }
 

@@ -143,6 +143,11 @@ public struct KeychainSessionStore: SessionStore {
         item = KeychainItem(service: service, account: "session")
     }
 
+    /// Another record beside the session, under the same protection (the Macs' roster).
+    public init(service: String, account: String) {
+        item = KeychainItem(service: service, account: account)
+    }
+
     public func read() throws -> Data? { try item.read() }
     public func write(_ data: Data?) throws {
         if let data {

@@ -7,11 +7,20 @@ import InboxUI
 /// with `GET /api/ask/<id>` until the Mac's agent is done with it. Same address, bearer and
 /// renewal as the rest of the Mac's API.
 public actor AskClient: MacAsker {
-    public nonisolated let baseURL: URL
-    private let auth: any LiveAuth
-    private let transport: any HTTPTransport
+    /// The Mac in use; another after `rebind`.
+    public private(set) var baseURL: URL
+    private var auth: any LiveAuth
+    private var transport: any HTTPTransport
 
     public init(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
+        self.baseURL = baseURL
+        self.auth = auth
+        self.transport = RenewingTransport(inner: transport, auth: auth)
+    }
+
+    /// Goes on at another of the person's Macs, with its own session there. A request already out
+    /// finishes or fails where it went; nothing is sent again.
+    public func rebind(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
         self.baseURL = baseURL
         self.auth = auth
         self.transport = RenewingTransport(inner: transport, auth: auth)

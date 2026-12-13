@@ -30,14 +30,21 @@ public actor LiveMailService: MailService {
         public var coalesce: Duration
         public var reconnect: ReconnectPolicy
         public var now: @Sendable () -> Date
+        /// The event stream down this long counts as the Mac not answering (`onUnreachable`).
+        public var unreachableAfter: Duration
+        /// A draft touched within this long counts as a composer still open (`isIdle`).
+        public var draftQuiet: Duration
 
         public init(pinnedLabels: [String] = [], hydrateAhead: Int = 12, coalesce: Duration = .milliseconds(20),
-                    reconnect: ReconnectPolicy = ReconnectPolicy(), now: @escaping @Sendable () -> Date = { Date() }) {
+                    reconnect: ReconnectPolicy = ReconnectPolicy(), now: @escaping @Sendable () -> Date = { Date() },
+                    unreachableAfter: Duration = .seconds(5), draftQuiet: Duration = .seconds(120)) {
             self.pinnedLabels = pinnedLabels
             self.hydrateAhead = hydrateAhead
             self.coalesce = coalesce
             self.reconnect = reconnect
             self.now = now
+            self.unreachableAfter = unreachableAfter
+            self.draftQuiet = draftQuiet
         }
     }
 
@@ -69,12 +76,32 @@ public actor LiveMailService: MailService {
         var quote: String
     }
 
-    public nonisolated let baseURL: URL
-    let client: InboxClient
-    private let transport: any HTTPTransport
-    private let auth: any LiveAuth
+    /// The Mac in use; another after `rebind`.
+    public private(set) var baseURL: URL
+    /// The client for the Mac in use. Read inside an operation that began before a `rebind`, it
+    /// throws instead: nothing that operation does goes on at the other Mac (`sameMac`).
+    var client: InboxClient {
+        get throws {
+            if let started = Self.startedOn, started != era { throw MailError(LiveMap.macChanged) }
+            return bound
+        }
+    }
+    private var bound: InboxClient
+    private var transport: any HTTPTransport
+    private var auth: any LiveAuth
     private let options: Options
+    private let commandTimeout: TimeInterval
     private let onAdmissionLost: @Sendable () async -> Void
+    private let onUnreachable: @Sendable () async -> Void
+    /// Which Mac binding this is: bumped by each `rebind`.
+    private var era: UInt64 = 0
+    /// The binding an operation started on (`guarded`).
+    @TaskLocal static var startedOn: UInt64?
+    /// Operations under way, and when a draft was last touched or a message sent (`isIdle`).
+    private var inFlight = 0
+    private var lastDraftTouch: ContinuousClock.Instant?
+    private var lastSend: ContinuousClock.Instant?
+    private var downWatch: Task<Void, Never>?
 
     // What's known
     private var dir: DirectoryPage?
@@ -125,17 +152,79 @@ public actor LiveMailService: MailService {
     ///   - auth: the bearer and its renewal.
     ///   - transport: the HTTP (`LiveTransport.urlSession(for:)` in the app; a stub in tests).
     ///   - onAdmissionLost: called once when this device is no longer let in.
+    ///   - onUnreachable: called when the Mac seems not to answer (the stream down for
+    ///     `unreachableAfter`, or a request that found nothing there): the app checks, and may move
+    ///     to another of the person's Macs (`rebind`). Never for a refusal (401) or a fault.
     public init(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport, options: Options = Options(),
                 commandTimeout: TimeInterval = 60,
-                onAdmissionLost: @escaping @Sendable () async -> Void = {}) {
+                onAdmissionLost: @escaping @Sendable () async -> Void = {},
+                onUnreachable: @escaping @Sendable () async -> Void = {}) {
         self.baseURL = baseURL
         self.auth = auth
         let renewing = RenewingTransport(inner: transport, auth: auth)
         self.transport = renewing
         self.options = options
+        self.commandTimeout = commandTimeout
         self.onAdmissionLost = onAdmissionLost
-        client = InboxClient(baseURL: baseURL, transport: renewing, commandTimeout: commandTimeout) { try await auth.token() }
+        self.onUnreachable = onUnreachable
+        bound = InboxClient(baseURL: baseURL, transport: renewing, commandTimeout: commandTimeout) { try await auth.token() }
     }
+
+    // MARK: Another Mac
+
+    /// Goes on at another of the person's Macs: a new client on its address, with its own session.
+    /// Nothing read from the Mac before is kept (its revisions, rows, drafts' revisions, held
+    /// sends and arrivals are that Mac's own); the screens are told to read everything again,
+    /// the open conversation too. An operation under way finishes or fails where it began, and is
+    /// never sent again here: the person sees the usual error and tries again.
+    public func rebind(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
+        era &+= 1
+        let renewing = RenewingTransport(inner: transport, auth: auth)
+        self.baseURL = baseURL
+        self.auth = auth
+        self.transport = renewing
+        bound = InboxClient(baseURL: baseURL, transport: renewing, commandTimeout: commandTimeout) { try await auth.token() }
+        pump?.cancel()
+        pump = nil
+        downWatch?.cancel()
+        downWatch = nil
+        hydrating.values.forEach { $0.cancel() }
+        hydrating.removeAll()
+        dir = nil
+        dirGeneration &+= 1
+        draftCount = nil
+        revision = 0
+        shown.removeAll()
+        splitCache.removeAll()
+        newMailAfter = nil
+        mac = nil
+        macTries = 0
+        bodyFailures.removeAll()
+        attempted.removeAll()
+        htmlRefused.removeAll()
+        loadingHTML.removeAll()
+        drafts.removeAll()
+        draftQueues.removeAll()
+        discarded.removeAll()
+        holds.removeAll()
+        lost = false
+        stream = .connecting
+        refreshAll()
+        if !suspended { ensurePump() }
+    }
+
+    /// Nothing under way that moving to another Mac would cut into: no request out, no draft
+    /// touched lately (a composer open), no send still in its undo window.
+    public var isIdle: Bool {
+        let now = ContinuousClock.now
+        if inFlight > 0 { return false }
+        if let t = lastDraftTouch, now - t < options.draftQuiet { return false }
+        if let t = lastSend, now - t < .seconds(SendHold.seconds + 5) { return false }
+        return true
+    }
+
+    /// The binding in use (tests).
+    var binding: UInt64 { era }
 
     // MARK: Lifecycle
 
@@ -151,6 +240,8 @@ public actor LiveMailService: MailService {
         suspended = true
         pump?.cancel()
         pump = nil
+        downWatch?.cancel()
+        downWatch = nil
         stream = .connecting
         hydrating.values.forEach { $0.cancel() }
         hydrating.removeAll()
@@ -177,14 +268,15 @@ public actor LiveMailService: MailService {
         var arrived = 0
         do {
             if let after = newMailAfter {
-                let page = try await client.newMail(after: after)
+                let page = try await bound.newMail(after: after)
                 arrived = page.items.count
                 newMailAfter = page.last
             } else {
-                newMailAfter = try await client.newMail(after: 0, limit: 1).last
+                newMailAfter = try await bound.newMail(after: 0, limit: 1).last
             }
         } catch {
             if Admission.lost(error) { await loseAdmission() }
+            else if Reach.lost(error) { await unreachable() }
         }
         return arrived
     }
@@ -226,7 +318,7 @@ public actor LiveMailService: MailService {
 
     /// Changes an account's display name on the Mac; the drawer and lists then read it again.
     public func renameAccount(_ id: InboxUI.AccountID, to name: String) async throws {
-        try await client.renameAccount(LiveID.account(id), to: name)
+        try await bound.renameAccount(LiveID.account(id), to: name)
         for c in listeners.values { c.yield(.directory); c.yield(.list) }
     }
 
@@ -252,7 +344,7 @@ public actor LiveMailService: MailService {
 
     private func ensurePump() {
         guard pump == nil, !lost, !suspended else { return }
-        let client = self.client
+        let client = bound
         let policy = options.reconnect
         pump = Task { [weak self] in
             var delay = policy.initialDelay
@@ -296,6 +388,27 @@ public actor LiveMailService: MailService {
             stream = .down
             enqueue(.connection)
         }
+        // Down for a while: the Mac may be gone, not just a moment's dropped connection.
+        guard downWatch == nil, !suspended, !lost else { return }
+        let wait = options.unreachableAfter
+        let era = self.era
+        downWatch = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            await self?.stillDown(era)
+        }
+    }
+
+    private func stillDown(_ era: UInt64) async {
+        downWatch = nil
+        guard era == self.era, stream != .up, !suspended, !lost else { return }
+        await unreachable()
+    }
+
+    /// Tells the app the Mac may not be answering (it checks before doing anything).
+    private func unreachable() async {
+        guard !lost else { return }
+        await onUnreachable()
     }
 
     private func loseAdmission() async {
@@ -314,6 +427,8 @@ public actor LiveMailService: MailService {
         case .ready:
             let was = stream
             stream = .up
+            downWatch?.cancel()
+            downWatch = nil
             // The Mac sends refresh_required after every (re)connect: that reloads; this only
             // tells the screens the stream is up (one reload, not two).
             if was != .up { enqueue(.connection) }
@@ -355,18 +470,29 @@ public actor LiveMailService: MailService {
     /// Maps a failure for the screens, noticing on the way when it means pairing again.
     private func fail(_ error: any Error) async -> any Error {
         if error is CancellationError { return error }
-        if Admission.lost(error) { await loseAdmission() }
+        if Admission.lost(error) {
+            await loseAdmission()
+        } else if Reach.lost(error) {
+            // Not waited on: the error is shown now; the app looks into it meanwhile.
+            Task { [weak self] in await self?.unreachable() }
+        }
         return LiveMap.mailError(error, mac: mac)
     }
 
+    /// Runs one operation for the screens on the Mac bound now: should the app move to another
+    /// Mac meanwhile, the rest of it doesn't go on there (`client` throws).
     private func guarded<T: Sendable>(_ work: () async throws -> T) async throws -> T {
         if lost { throw MailError(LiveMap.pairAgain) }
+        inFlight += 1
+        defer { inFlight -= 1 }
         do {
-            return try await work()
+            return try await Self.$startedOn.withValue(era) { try await work() }
         } catch {
             throw await fail(error)
         }
     }
+
+    private func touchedDraft() { lastDraftTouch = .now }
 
     private func currentDirectory() async throws -> DirectoryPage {
         if let dir { return dir }
@@ -411,6 +537,7 @@ public actor LiveMailService: MailService {
             let servers: [Server]
             enum CodingKeys: String, CodingKey { case me = "self", servers }
         }
+        let era = self.era
         do {
             var request = URLRequest(url: baseURL.appendingPathComponent("api/mesh"))
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -419,6 +546,7 @@ public actor LiveMailService: MailService {
             let (data, head) = try await transport.data(for: request)
             guard head.status == 200 else { return }
             let mesh = try JSONDecoder().decode(Mesh.self, from: data)
+            guard era == self.era else { return }
             if let name = mesh.servers.first(where: { $0.id == mesh.me })?.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
                 mac = name
                 enqueue(.connection)
@@ -432,7 +560,7 @@ public actor LiveMailService: MailService {
 
     public func directory() async throws -> MailDirectory {
         try await guarded {
-            let client = self.client
+            let client = try self.client
             async let rows = try? client.draftRows(limit: 100)
             let page = try await readDirectory()
             if let rows = await rows { draftCount = rows.filter { $0.draftID != nil }.count }
@@ -764,8 +892,7 @@ public actor LiveMailService: MailService {
             .filter { $0.text.isNotFetched && $0.header.fetchable && bodyFailures[$0.id] == nil && !attempted.contains($0.id) }
             .prefix(max(0, options.hydrateAhead))
             .map(\.id)
-        guard !wanted.isEmpty else { return }
-        let client = self.client
+        guard !wanted.isEmpty, let client = try? self.client else { return }
         hydrating[id] = Task { [weak self] in
             for message in wanted {
                 if Task.isCancelled { break }
@@ -1101,7 +1228,8 @@ public actor LiveMailService: MailService {
     }
 
     public func newDraft(_ kind: DraftKind) async throws -> InboxUI.Draft {
-        try await guarded {
+        touchedDraft()
+        return try await guarded {
             let page = try await currentDirectory()
             let d: WireDraft
             switch kind {
@@ -1141,7 +1269,8 @@ public actor LiveMailService: MailService {
     }
 
     public func draft(_ id: InboxUI.DraftID) async throws -> InboxUI.Draft {
-        try await guarded {
+        touchedDraft()
+        return try await guarded {
             let d = try await client.getDraft(LiveID.draft(id))
             memo(d)
             return mapped(d)
@@ -1149,7 +1278,8 @@ public actor LiveMailService: MailService {
     }
 
     public func saveDraft(_ draft: InboxUI.Draft) async throws -> InboxUI.Draft {
-        try await guarded {
+        touchedDraft()
+        return try await guarded {
             let id = LiveID.draft(draft.id)
             let d = try await serialized(id) { [self] in try await self.save(draft) }
             return mapped(d)
@@ -1211,6 +1341,7 @@ public actor LiveMailService: MailService {
     public func attach(to draft: InboxUI.Draft, name: String, mime: String, data: Data) async throws -> InboxUI.Draft {
         // Refused here, before anything at all is sent: the command's frame can hold no more.
         guard data.count <= InboxLimits.maxAttachBytes else { throw MailError(AttachLimit.tooBig) }
+        touchedDraft()
         return try await guarded {
             let id = LiveID.draft(draft.id)
             let d = try await serialized(id) { [self] in try await self.attachNow(draft, name: name, mime: mime, data: data) }
@@ -1231,7 +1362,8 @@ public actor LiveMailService: MailService {
     }
 
     public func removeAttachment(_ fileID: String, from draft: InboxUI.Draft) async throws -> InboxUI.Draft {
-        try await guarded {
+        touchedDraft()
+        return try await guarded {
             let id = LiveID.draft(draft.id)
             let d = try await serialized(id) { [self] in try await self.detachNow(id, file: fileID) }
             return mapped(d)
@@ -1245,6 +1377,7 @@ public actor LiveMailService: MailService {
     }
 
     public func discardDraft(_ id: InboxUI.DraftID) async throws {
+        lastDraftTouch = nil
         try await guarded {
             let wire = LiveID.draft(id)
             try await serialized(wire) { [self] in try await self.discard(wire) }
@@ -1269,7 +1402,9 @@ public actor LiveMailService: MailService {
     }
 
     public func send(_ draft: InboxUI.Draft) async throws -> OutgoingHold {
-        try await guarded {
+        lastSend = .now
+        lastDraftTouch = nil
+        return try await guarded {
             let id = LiveID.draft(draft.id)
             let outgoing = try await serialized(id) { [self] in try await self.sendNow(draft) }
             holds[outgoing.id] = id

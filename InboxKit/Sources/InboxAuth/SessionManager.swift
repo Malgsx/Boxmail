@@ -235,6 +235,113 @@ public actor SessionManager {
         throw lastError
     }
 
+    /// This device's id (its key's), while paired.
+    public var deviceIdentifier: String? { deviceID }
+
+    /// Whether anything answers at `endpoint` (the current one by default) within `timeout`. Sends
+    /// no credential, so it can't be turned away or use up a sign-in.
+    public func answers(at endpoint: AuthEndpoint? = nil, within timeout: Duration = .seconds(4)) async -> Bool {
+        guard let target = endpoint ?? self.endpoint else { return false }
+        let service = self.service
+        return await withTaskGroup(of: Bool?.self) { group in
+            group.addTask { await service.answers(endpoint: target) }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? false
+        }
+    }
+
+    /// Signs in with this device's key at the first of `candidates` (one Mac's addresses) to answer,
+    /// as upstream's desktop does: each is started `stagger` after the one before, and all of it
+    /// gives up after `within`. Commits the new endpoint and session only once one has signed in;
+    /// otherwise the current one stays as it was. Never sends the current token anywhere, and never
+    /// signs this device out of the Mac it leaves.
+    @discardableResult
+    public func signIn(
+        racing candidates: [AuthEndpoint], stagger: Duration = .milliseconds(150), within: Duration = .seconds(6)
+    ) async throws -> AuthEndpoint {
+        guard !busy, refresh == nil else { throw AuthError.operationInProgress }
+        guard endpoint != nil, let deviceID else { throw AuthError.notSignedIn }
+        guard !candidates.isEmpty else { throw AuthError.noUsableEndpoint }
+        busy = true
+        let previousState = state
+        setState(.signingIn)
+        defer { busy = false }
+
+        enum Outcome: Sendable {
+            case signedIn(AuthEndpoint, AuthService.Credential)
+            case failed(AuthError)
+            case outOfTime
+        }
+        let service = self.service
+        let outcome: Result<(AuthEndpoint, AuthService.Credential), AuthError> = await withTaskGroup(of: Outcome.self) { group in
+            for (n, candidate) in candidates.prefix(9).enumerated() {
+                group.addTask {
+                    if n > 0 { try? await Task.sleep(for: stagger * n) }
+                    if Task.isCancelled { return .failed(.networkFailure) }
+                    do {
+                        return .signedIn(candidate, try await service.keySession(endpoint: candidate, deviceID: deviceID))
+                    } catch {
+                        return .failed(error as? AuthError ?? .networkFailure)
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: within)
+                return .outOfTime
+            }
+            var worst = AuthError.noUsableEndpoint
+            var failures = 0
+            while let next = await group.next() {
+                switch next {
+                case .signedIn(let endpoint, let credential):
+                    group.cancelAll()
+                    return .success((endpoint, credential))
+                case .failed(let error):
+                    failures += 1
+                    if Self.rank(error) > Self.rank(worst) { worst = error }
+                    if failures == min(candidates.count, 9) {
+                        group.cancelAll()
+                        return .failure(worst)
+                    }
+                case .outOfTime:
+                    group.cancelAll()
+                    return .failure(failures == 0 ? .networkFailure : worst)
+                }
+            }
+            return .failure(worst)
+        }
+        switch outcome {
+        case .success(let (chosen, credential)):
+            do {
+                try persist(endpoint: chosen, deviceID: deviceID, credential: credential)
+            } catch {
+                setState(previousState)
+                throw error
+            }
+            return chosen
+        case .failure(let error):
+            setState(previousState)
+            throw error
+        }
+    }
+
+    /// Which of several failures says the most about why a Mac can't be used.
+    private static func rank(_ error: AuthError) -> Int {
+        switch error {
+        case .staleList: 5
+        case .rateLimited: 4
+        case .unknownOrRemovedDevice, .keySessionRejected: 3
+        case .secureStorageFailure, .secureStorageTemporarilyUnavailable: 2
+        case .noUsableEndpoint: 0
+        default: 1
+        }
+    }
+
     /// Revokes this key across the mesh, then clears local state. If the server could not confirm
     /// revocation, the device still signs out locally and the caller receives a typed error.
     public func signOut() async throws {
