@@ -119,8 +119,16 @@ import Testing
         #expect(await m.createLabel(account: DemoData.family, name: "Bills"))
         #expect(m.notices.current?.notice.text == Words.created("Bills", .imap))
         #expect(m.directory?.account(DemoData.family)?.labels.map(\.name) == ["Bills"])
-        #expect(await m.createLabel(account: DemoData.family, name: "Home/Bills") == false)
-        #expect(m.notices.current?.notice.text == Words.slashInFolder)
+        #expect(await m.createLabel(account: DemoData.family, name: "Home/Bills"))
+        #expect(m.directory?.account(DemoData.family)?.labels.map(\.name) == ["Bills", "Home", "Home/Bills"])
+        #expect(m.directory?.account(DemoData.family)?.labels.last?.depth == 1)
+        let demo = DemoMailService()
+        #expect(try await demo.nestedFolders(enabled: nil))
+        #expect(try await demo.nestedFolders(enabled: false) == false)
+        await #expect(throws: MailError(Words.nestingDisabled)) {
+            _ = try await demo.createLabel(account: DemoData.family, name: "PNA/Android")
+        }
+        #expect(try await demo.nestedFolders(enabled: true))
         #expect(await m.createLabel(account: DemoData.family, name: "   ") == false)
     }
 

@@ -272,13 +272,53 @@ public actor SessionManager {
         setState(.signingIn)
         defer { busy = false }
 
+        let outcome = await raceKeySession(candidates: candidates, deviceID: deviceID, stagger: stagger, within: within)
+        switch outcome {
+        case .success(let (chosen, credential)):
+            do {
+                try persist(endpoint: chosen, deviceID: deviceID, credential: credential)
+            } catch {
+                setState(previousState)
+                throw error
+            }
+            return chosen
+        case .failure(let error):
+            setState(previousState)
+            throw error
+        }
+    }
+
+    /// Signs in with this device's key to another of the person's Macs (a standby one), for a
+    /// short errand there such as leaving this iPhone's push registration, at the first of
+    /// `candidates` (that Mac's addresses) to answer, raced as `signIn(racing:)` does. Returns that
+    /// endpoint and its bearer. Changes nothing here: not the endpoint in use, its session, the
+    /// state or what's saved, and it neither waits for nor is turned away by a refresh under way.
+    /// The bearer is for that endpoint alone and is not kept.
+    public func temporarySession(
+        racing candidates: [AuthEndpoint], stagger: Duration = .milliseconds(150), within: Duration = .seconds(6)
+    ) async throws -> (endpoint: AuthEndpoint, token: String) {
+        guard endpoint != nil, let deviceID else { throw AuthError.notSignedIn }
+        guard !candidates.isEmpty else { throw AuthError.noUsableEndpoint }
+        switch await raceKeySession(candidates: candidates, deviceID: deviceID, stagger: stagger, within: within) {
+        case .success(let (chosen, credential)):
+            return (chosen, credential.token)
+        case .failure(let error):
+            throw error
+        }
+    }
+
+    /// Races a key sign-in at up to nine of `candidates`, each started `stagger` after the one
+    /// before, giving up after `within`. Touches no state of this actor.
+    private func raceKeySession(
+        candidates: [AuthEndpoint], deviceID: String, stagger: Duration, within: Duration
+    ) async -> Result<(AuthEndpoint, AuthService.Credential), AuthError> {
         enum Outcome: Sendable {
             case signedIn(AuthEndpoint, AuthService.Credential)
             case failed(AuthError)
             case outOfTime
         }
         let service = self.service
-        let outcome: Result<(AuthEndpoint, AuthService.Credential), AuthError> = await withTaskGroup(of: Outcome.self) { group in
+        return await withTaskGroup(of: Outcome.self) { group in
             for (n, candidate) in candidates.prefix(9).enumerated() {
                 group.addTask {
                     if n > 0 { try? await Task.sleep(for: stagger * n) }
@@ -314,19 +354,6 @@ public actor SessionManager {
                 }
             }
             return .failure(worst)
-        }
-        switch outcome {
-        case .success(let (chosen, credential)):
-            do {
-                try persist(endpoint: chosen, deviceID: deviceID, credential: credential)
-            } catch {
-                setState(previousState)
-                throw error
-            }
-            return chosen
-        case .failure(let error):
-            setState(previousState)
-            throw error
         }
     }
 

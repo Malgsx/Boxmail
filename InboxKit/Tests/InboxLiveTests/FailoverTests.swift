@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import InboxAPI
 import InboxAuth
+import InboxPush
 import InboxUI
 @testable import InboxLive
 
@@ -74,7 +75,8 @@ private actor TwoMacs: AuthHTTPClient {
         case "mini.example":
             guard miniUp else { throw AuthError.networkFailure }
             mac = miniID
-        case "air.example":
+        case "air.example", "vpn.example":
+            if host == "vpn.example", endpoint?.trust != .key { throw AuthError.networkFailure }
             guard airUp else { throw AuthError.networkFailure }
             mac = airID
         default:
@@ -129,12 +131,64 @@ private final class Slow: HTTPTransport, @unchecked Sendable {
     func stream(for request: URLRequest) -> AsyncThrowingStream<StreamPart, any Error> { inner.stream(for: request) }
 }
 
+/// A Mac's `/api/push`, kept apart from its mail: what was asked of it, with which bearer.
+private final class PushDesk: HTTPTransport, @unchecked Sendable {
+    struct Call: Sendable {
+        let method: String
+        let bearer: String?
+        let body: Data?
+    }
+    let inner: any HTTPTransport
+    private let lock = NSLock()
+    private var _calls: [Call] = []
+    private var _status = 204
+    private var _delay: Duration = .zero
+    private var _fails = false
+    var calls: [Call] { lock.withLock { _calls } }
+    var methods: [String] { calls.map(\.method) }
+    /// What it answers (204, or a refusal).
+    var status: Int {
+        get { lock.withLock { _status } }
+        set { lock.withLock { _status = newValue } }
+    }
+    /// How long it takes to answer (a Mac that's gone: long).
+    var delay: Duration {
+        get { lock.withLock { _delay } }
+        set { lock.withLock { _delay = newValue } }
+    }
+    /// Nothing answers there.
+    var fails: Bool {
+        get { lock.withLock { _fails } }
+        set { lock.withLock { _fails = newValue } }
+    }
+
+    init(_ inner: any HTTPTransport) { self.inner = inner }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPResponseHead) {
+        guard request.url?.path == "/api/push" else { return try await inner.data(for: request) }
+        let method = request.httpMethod ?? "GET"
+        let (status, delay, fails) = lock.withLock { () -> (Int, Duration, Bool) in
+            _calls.append(Call(method: method, bearer: RenewingTransport.bearer(of: request), body: request.httpBody))
+            return (_status, _delay, _fails)
+        }
+        if delay > .zero { try await Task.sleep(for: delay) }
+        if fails { throw URLError(.cannotConnectToHost) }
+        if method == "GET", status == 204 { return (Data(#"{"registration":null}"#.utf8), HTTPResponseHead(status: 200)) }
+        return (Data(), HTTPResponseHead(status: status))
+    }
+    func download(for request: URLRequest) async throws -> (URL, HTTPResponseHead) { try await inner.download(for: request) }
+    func stream(for request: URLRequest) -> AsyncThrowingStream<StreamPart, any Error> { inner.stream(for: request) }
+}
+
 private struct Rig {
     let session: AppSession
     let auth: TwoMacs
     let mini: FakeMac
     let air: FakeMac
     let stores: AuthStores
+    /// Each Mac's `/api/push`, when the rig was asked for them.
+    var miniDesk: PushDesk? = nil
+    var airDesk: PushDesk? = nil
 }
 
 private let miniLink = "https://mini.example/auth/connect/ABCDEFGHIJKLMNOPQRSTUA"
@@ -142,16 +196,19 @@ private let miniLink = "https://mini.example/auth/connect/ABCDEFGHIJKLMNOPQRSTUA
 @MainActor
 private func rig(returnEvery: Duration = .seconds(60), draftQuiet: Duration = .milliseconds(400),
                  mini: FakeMac = FakeMac { name, command, _ in standard(name, command) },
-                 miniTransport: (any HTTPTransport)? = nil) async throws -> Rig {
+                 miniTransport: (any HTTPTransport)? = nil, desks: Bool = false) async throws -> Rig {
     let air = FakeMac { name, command, _ in standard(name, command) }
     air.macName = "MacBook Air"
     mini.macName = "Mac mini"
     let auth = TwoMacs()
     let stores = AuthStores.inMemory()
-    let miniWay = miniTransport ?? mini
+    let miniDesk = desks ? PushDesk(miniTransport ?? mini) : nil
+    let airDesk = desks ? PushDesk(air) : nil
+    let miniWay: any HTTPTransport = miniDesk ?? miniTransport ?? mini
+    let airWay: any HTTPTransport = airDesk ?? air
     let session = AppSession(
         stores: stores, deviceName: "Test iPhone", authHTTP: auth,
-        transport: { endpoint in endpoint.baseURL.host == "air.example" ? air : miniWay },
+        transport: { endpoint in endpoint.serverID == airID.id ? airWay : miniWay },
         options: .init(coalesce: .zero, reconnect: ReconnectPolicy(initialDelay: 0.01, maxDelay: 0.02, idleTimeout: 5),
                        unreachableAfter: .milliseconds(60), draftQuiet: draftQuiet),
         askHistory: .inMemory(), drawerOrder: DrawerOrder(defaults: UserDefaults(suiteName: "failover-\(UUID().uuidString)")!),
@@ -161,7 +218,7 @@ private func rig(returnEvery: Duration = .seconds(60), draftQuiet: Duration = .m
     #expect(await session.pair(link: miniLink) == nil)
     // The roster, read from the mini as the mail opens.
     #expect(await eventuallyOnMain { session.roster?.servers.count == 2 && session.roster?.keyListed == true })
-    return Rig(session: session, auth: auth, mini: mini, air: air, stores: stores)
+    return Rig(session: session, auth: auth, mini: mini, air: air, stores: stores, miniDesk: miniDesk, airDesk: airDesk)
 }
 
 /// The mini stops answering: no tunnel, no stream, no commands.
@@ -318,8 +375,9 @@ private func miniComesBack(_ r: Rig) async {
     #expect(r.session.pairedWith == "Mac mini" && r.session.standby == nil)
     #expect(r.session.macAddress == URL(string: "https://mini.example"))
     #expect(await r.session.push?.baseURL == URL(string: "https://mini.example"))
-    // The Air stopped being told to notify this iPhone; the mini is signed in to by key again.
-    #expect(r.air.other.contains("DELETE /api/push"))
+    // The Air keeps its push registration (ready if the mini goes again while the app is closed);
+    // the mini is signed in to by key again.
+    #expect(!r.air.other.contains("DELETE /api/push"), "the backup was told to stop notifying this iPhone")
     #expect(await r.auth.asked("mini.example").contains("POST mini.example/auth/key/session"))
     _ = try await live.directory()
     #expect(r.mini.sent.contains { $0.name == "Directory" && $0.bearer == "mini.session" })
@@ -371,4 +429,315 @@ private func miniComesBack(_ r: Rig) async {
     #expect(await eventuallyOnMain { (try? r.stores.roster.read()) != nil })
     _ = await r.session.signOut()
     #expect(try r.stores.roster.read() == nil)
+}
+// MARK: Picking a Mac in Settings
+
+private func airGoesAway(_ r: Rig) async {
+    await r.auth.set(airUp: false)
+    r.air.answer { _, _, _ in .fail }
+    r.air.streamStatus = { _, _ in 502 }
+    r.air.drop()
+}
+
+private func airComesBack(_ r: Rig) async {
+    await r.auth.set(airUp: true)
+    r.air.answer { name, command, _ in standard(name, command) }
+    r.air.streamStatus = { _, _ in 200 }
+}
+
+@MainActor
+@Test func settingsListsTheMacsAndPickingTheAirMovesThereAndStays() async throws {
+    let r = try await rig()
+    let live = try unwrap(r.session.service as? LiveMailService)
+    let macs = r.session.pairedMacs
+    #expect(macs.map(\.id) == [miniID.id, airID.id], "desktops first")
+    #expect(macs.map(\.name) == ["Mac mini", "MacBook Air"])
+    #expect(macs[0].isCurrent && !macs[1].isCurrent && macs.allSatisfy(\.isReachable))
+    #expect(!r.session.hasManualMacChoice)
+    let generation = r.session.generation
+
+    #expect(await r.session.selectMac(airID.id))
+    #expect(r.session.switchingToMac == nil)
+    #expect(r.session.servingMac == airID.id)
+    #expect(r.session.hasManualMacChoice && r.session.roster?.chosen == airID.id)
+    #expect(r.session.standby == nil && r.session.pairedWith == "MacBook Air")
+    #expect(r.session.failoverProblem == nil)
+    #expect(r.session.generation == generation && (r.session.service as? LiveMailService) === live)
+    let air = URL(string: "https://air.example")!
+    #expect(await live.baseURL == air)
+    #expect(await r.session.push?.baseURL == air)
+    #expect(await (r.session.asker as? AskClient)?.baseURL == air)
+    #expect(await (r.session.receipts as? ReceiptClient)?.baseURL == air)
+    #expect(r.session.pairedMacs.first { $0.isCurrent }?.id == airID.id)
+    #expect(r.session.pairedMacs.first { $0.isChosen }?.id == airID.id)
+    #expect(try MacRosterStore(r.stores.roster).load()?.chosen == airID.id)
+    _ = try await live.directory()
+    #expect(r.air.sent.contains { $0.name == "Directory" && $0.bearer == "air.session" })
+
+    // The mini leads the accounts and answers, but the person picked the Air: no bounce back.
+    await r.session.considerReturn()
+    try await Task.sleep(for: .milliseconds(150))
+    await r.session.considerReturn()
+    #expect(r.session.servingMac == airID.id)
+    #expect(r.session.roster?.chosen == airID.id)
+}
+
+@MainActor
+@Test func pickingAMacThatDoesntAnswerStaysOnTheMini() async throws {
+    let r = try await rig()
+    await r.auth.set(airUp: false)
+    #expect(await r.session.selectMac(airID.id) == false)
+    #expect(r.session.failoverProblem == "Couldn't connect to MacBook Air. Staying on Mac mini.")
+    #expect(r.session.servingMac == miniID.id && r.session.phase == .mail)
+    #expect(r.session.roster?.chosen == nil && !r.session.hasManualMacChoice)
+    #expect(r.session.switchingToMac == nil)
+    #expect(r.session.macAddress == URL(string: "https://mini.example"))
+}
+
+@MainActor
+@Test func pickingAnAirWhoseListIsStaleSaysSo() async throws {
+    let r = try await rig()
+    await r.auth.set(airStale: true)
+    #expect(await r.session.selectMac(airID.id) == false)
+    #expect(r.session.failoverProblem == "Your MacBook Air hasn't heard from your other Macs for a day, so it can't let this iPhone in. Open Inbox there to bring it up to date.")
+    #expect(r.session.servingMac == miniID.id)
+    #expect(r.session.roster?.chosen == nil)
+}
+
+@MainActor
+@Test func aPickedMacThatGoesAwayFailsOverAndIsReturnedTo() async throws {
+    let r = try await rig()
+    #expect(await r.session.selectMac(airID.id))
+    await airGoesAway(r)
+    #expect(await eventuallyOnMain(1_000) { r.session.servingMac == miniID.id })
+    #expect(r.session.roster?.chosen == airID.id, "failover dropped the pick")
+    #expect(await eventuallyOnMain { r.session.standby == "backup; your MacBook Air isn't answering" })
+    #expect(r.session.pairedMacs.first { $0.id == airID.id }?.isReachable == false)
+    // Not back to the Air while it's down.
+    await r.session.considerReturn()
+    #expect(r.session.servingMac == miniID.id)
+
+    await airComesBack(r)
+    #expect(await eventuallyOnMain(1_000) {
+        await r.session.considerReturn()
+        return r.session.servingMac == airID.id
+    })
+    #expect(r.session.standby == nil && r.session.pairedWith == "MacBook Air")
+}
+
+@MainActor
+@Test func choosingAutomaticallyGoesBackToTheMini() async throws {
+    let r = try await rig()
+    #expect(await r.session.selectMac(airID.id))
+    await r.session.useAutomaticMac()
+    #expect(!r.session.hasManualMacChoice && r.session.roster?.chosen == nil)
+    #expect(try MacRosterStore(r.stores.roster).load()?.chosen == nil)
+    #expect(await eventuallyOnMain(1_000) {
+        if r.session.servingMac != miniID.id { await r.session.considerReturn() }
+        return r.session.servingMac == miniID.id
+    })
+    #expect(r.session.standby == nil && r.session.pairedWith == "Mac mini")
+    // Picking the Mac already in use just keeps it as the pick.
+    #expect(await r.session.selectMac(miniID.id))
+    #expect(r.session.roster?.chosen == miniID.id && r.session.servingMac == miniID.id)
+}
+
+// MARK: Push on both Macs
+
+private struct Registration: Decodable {
+    var token: String
+    var environment: String
+    var topic: String
+    var prefs: PushPreferences
+}
+
+@MainActor
+@Test func theAirIsRegisteredForPushWithItsOwnKeySessionAndNoHandoffs() async throws {
+    let r = try await rig(desks: true)
+    let airDesk = try unwrap(r.airDesk), miniDesk = try unwrap(r.miniDesk)
+    let manager = try unwrap(r.session.manager)
+    let endpoint = await manager.endpoint
+    let miniBearer = try await manager.token()
+    let changes = r.session.macChanges
+    let handoff = try unwrap(LinkHandoff(url: "https://example.com/checkout", title: "Checkout"))
+    let prefs = PushPreferences(previews: false, vip: ["ana@x.example"], handoffs: [handoff])
+
+    await r.session.syncStandbyPush(token: Data([0xab, 0x01]), environment: .production, topic: "com.example.box", prefs: prefs)
+
+    // One PUT, at the Air, with a bearer from a key sign-in there (never the mini's).
+    #expect(airDesk.methods == ["PUT"])
+    let call = try unwrap(airDesk.calls.first)
+    #expect(call.bearer == "air.session" && call.bearer != miniBearer)
+    #expect(await r.auth.asked("air.example").contains("POST air.example/auth/key/session"))
+    let sent = try JSONDecoder().decode(Registration.self, from: try unwrap(call.body))
+    #expect(sent.token == "ab01" && sent.environment == "production" && sent.topic == "com.example.box")
+    #expect(!sent.prefs.previews && sent.prefs.vip == ["ana@x.example"])
+    #expect(sent.prefs.handoffs.isEmpty, "a link handoff went to the standby Mac")
+    // Nothing to the Mac in use, and nothing of it changed.
+    #expect(miniDesk.calls.isEmpty)
+    #expect(r.session.servingMac == miniID.id && r.session.macChanges == changes)
+    #expect(await manager.endpoint == endpoint)
+    #expect(try await manager.token() == miniBearer)
+    let live = try unwrap(r.session.service as? LiveMailService)
+    _ = try await live.directory()
+    #expect(r.mini.sent.last { $0.name == "Directory" }?.bearer == miniBearer)
+    #expect(!r.air.sent.contains { $0.name != nil }, "mail went to the standby Mac")
+}
+
+@MainActor
+@Test func anAirThatIsGoneOrRefusesIsPassedOverQuietly() async throws {
+    let r = try await rig(desks: true)
+    let airDesk = try unwrap(r.airDesk)
+    let manager = try unwrap(r.session.manager)
+    let endpoint = await manager.endpoint
+    let state = await manager.state
+    let changes = r.session.macChanges
+    let live = try unwrap(r.session.service as? LiveMailService)
+    func unchanged() async -> Bool {
+        let stillServing = r.session.phase == .mail && r.session.servingMac == miniID.id
+        let quiet = r.session.failoverProblem == nil && r.session.macChanges == changes
+        let nowEndpoint = await manager.endpoint
+        let nowState = await manager.state
+        let same = nowEndpoint == endpoint && nowState == state
+        return stillServing && quiet && same && r.session.hasSavedSession && (r.session.service as? LiveMailService) === live
+    }
+    func sync() async {
+        await r.session.syncStandbyPush(token: Data([1]), environment: .development, topic: "t", prefs: PushPreferences())
+    }
+
+    // Not answering at all: no sign-in there, so nothing is sent.
+    await r.auth.set(airUp: false)
+    await sync()
+    #expect(airDesk.calls.isEmpty)
+    #expect(await unchanged())
+    // A list a day old (409 stale_list): turned away at sign-in.
+    await r.auth.set(airUp: true, airStale: true)
+    await sync()
+    #expect(airDesk.calls.isEmpty)
+    #expect(r.session.failoverProblem == nil)
+    #expect(await unchanged())
+    await r.auth.set(airStale: false)
+    // Signed in, but its push refuses (401, 404, 409) or doesn't answer.
+    for status in [401, 404, 409, 500] {
+        airDesk.status = status
+        await sync()
+        #expect(await unchanged(), "a \(status) from the standby disturbed the Mac in use")
+    }
+    airDesk.status = 204
+    airDesk.fails = true
+    await sync()
+    #expect(await unchanged())
+    // A 401 there isn't renewed against the Mac in use.
+    #expect(airDesk.calls.filter { $0.method == "PUT" }.count == 5)
+    #expect(!airDesk.calls.contains { $0.bearer != "air.session" })
+    // No move happened, and the Mac in use still works.
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(r.session.servingMac == miniID.id && r.session.phase == .mail)
+    _ = try await live.directory()
+    #expect(await unchanged())
+}
+
+@MainActor
+@Test func onTheAirTheMiniIsTheStandbyRegisteredForPush() async throws {
+    let r = try await rig(desks: true)
+    let miniDesk = try unwrap(r.miniDesk), airDesk = try unwrap(r.airDesk)
+    await miniGoesAway(r)
+    #expect(await eventuallyOnMain(1_000) { r.session.servingMac == airID.id })
+    // The mini can't be reached: passed over.
+    await r.session.syncStandbyPush(token: Data([1]), environment: .development, topic: "t", prefs: PushPreferences())
+    #expect(!miniDesk.methods.contains("PUT"))
+    #expect(r.session.servingMac == airID.id)
+    await miniComesBack(r)
+    let before = airDesk.calls.count
+    await r.session.syncStandbyPush(token: Data([1]), environment: .development, topic: "t", prefs: PushPreferences())
+    #expect(miniDesk.calls.last?.method == "PUT" && miniDesk.calls.last?.bearer == "mini.session")
+    #expect(airDesk.calls.count == before, "the Mac in use was treated as a standby")
+}
+
+@MainActor
+@Test func goingBackToTheMiniLeavesTheAirsRegistration() async throws {
+    let r = try await rig(returnEvery: .milliseconds(100), desks: true)
+    let airDesk = try unwrap(r.airDesk)
+    await miniGoesAway(r)
+    #expect(await eventuallyOnMain(1_000) { r.session.servingMac == airID.id })
+    await miniComesBack(r)
+    #expect(await eventuallyOnMain(1_000) { r.session.servingMac == miniID.id })
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(!airDesk.methods.contains("DELETE"), "the backup was told to stop notifying this iPhone")
+}
+
+@MainActor
+@Test func leavingTakesTheRegistrationAwayOnEveryMac() async throws {
+    let r = try await rig(desks: true)
+    let miniDesk = try unwrap(r.miniDesk), airDesk = try unwrap(r.airDesk)
+    let miniBearer = try await unwrap(r.session.manager).token()
+
+    await r.session.unregisterStandbyPush()
+    #expect(airDesk.methods == ["DELETE"] && airDesk.calls.first?.bearer == "air.session")
+    #expect(miniDesk.calls.isEmpty)
+
+    await r.session.unregisterPush()
+    #expect(miniDesk.methods == ["DELETE"] && miniDesk.calls.first?.bearer == miniBearer)
+    #expect(airDesk.methods == ["DELETE", "DELETE"])
+
+    // A standby that doesn't answer holds leaving up no longer than the timeout.
+    r.session.unregisterTimeout = .milliseconds(200)
+    airDesk.delay = .seconds(10)
+    let started = ContinuousClock.now
+    await r.session.unregisterPush()
+    #expect(ContinuousClock.now - started < .seconds(2))
+    #expect(airDesk.methods.count == 3)
+
+    // Forgetting the Mac: both Macs again.
+    airDesk.delay = .zero
+    await r.session.forgetThisMac()
+    #expect(miniDesk.methods.count == 3 && airDesk.methods.count == 4)
+    #expect(r.session.phase == .connect)
+}
+
+@MainActor
+@Test func aMacThatJoinsIsRegisteredForPush() async throws {
+    let r = try await rig()
+    // The first roster read found the Air: the notifications were registered again.
+    #expect(r.session.macChanges == 1)
+    await r.session.refreshRoster()
+    #expect(r.session.macChanges == 1, "nothing new, yet registered again")
+    // The Air leaves the mesh: nothing to register.
+    await r.auth.set(airRemoved: true)
+    await r.session.refreshRoster()
+    #expect(r.session.standbyMacs().isEmpty && r.session.macChanges == 1)
+    // And joins again: registered there.
+    await r.auth.set(airRemoved: false)
+    await r.session.refreshRoster()
+    #expect(r.session.standbyMacs() == [airID.id])
+    #expect(r.session.macChanges == 2)
+}
+
+@MainActor
+@Test func connectingByDirectAddressPinsTheSelectedServerAndRemembersOnlySuccessfulRoutes() async throws {
+    let r = try await rig()
+    let session = r.session
+    let before = session.macAddress
+    for address in ["http://air.example", "https://password@air.example", "air.example/path", "air.example?secret=1"] {
+        #expect(await !session.selectMac(airID.id, address: address))
+    }
+    #expect(await r.auth.asked("air.example").isEmpty)
+    // Even a responding server cannot substitute its own identity.
+    #expect(await !session.selectMac(airID.id, address: "mini.example"))
+    #expect(session.macAddress == before)
+    #expect(session.roster?.directRoutes == nil)
+    #expect(session.roster?.chosen == nil)
+    #expect(await session.selectMac(airID.id, address: "  vpn.example:49741  "))
+    #expect(await session.refreshRoster())
+    let saved = try #require(MacRosterStore(r.stores.roster).load())
+    let first = try #require(saved.endpoints(for: airID.id).first)
+    #expect(first.baseURL.absoluteString == "https://vpn.example:49741")
+    #expect(first.trust == .key)
+    #expect(first.serverID == airID.id)
+    #expect(saved.machineEndpoint("https://air.example/", for: airID.id)?.trust == .web)
+    #expect(await session.selectMac(miniID.id))
+    await r.auth.set(airRemoved: true)
+    #expect(await session.refreshRoster())
+    #expect(session.roster?.directRoutes?[airID.id] == nil)
+    #expect(await !session.selectMac(airID.id, address: "vpn.example:49741"))
 }

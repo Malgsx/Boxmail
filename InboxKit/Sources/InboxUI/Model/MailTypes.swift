@@ -499,6 +499,8 @@ public struct ConnectionState: Sendable, Hashable {
         case reconnecting
         case upToDate(at: Date)
         case syncing
+        /// Every account is stopped until the person acts (each has its red line): "Not syncing".
+        case notSyncing
         /// The Mac has no network.
         case offline(since: Date?)
     }

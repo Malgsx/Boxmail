@@ -4,6 +4,8 @@ import Foundation
 /// integration step adapts the real protocol client to it. All methods are async and may throw
 /// `MailError`, whose message is shown as written.
 public protocol MailService: Sendable {
+    /// Read with nil, or change IMAP subfolder creation for this Mac.
+    func nestedFolders(enabled: Bool?) async throws -> Bool
     /// Places with counts and the accounts with their labels and states.
     func directory() async throws -> MailDirectory
     /// Which Mac, and whether its mail is up to date.
@@ -73,6 +75,9 @@ public extension MailService {
     }
     func setLabel(_ id: ConversationID, label: LabelID, apply: Bool) async throws -> UndoToken {
         throw MailError(Words.cantChangeHere)
+    }
+    func nestedFolders(enabled: Bool?) async throws -> Bool {
+        throw MailError(Words.labelsUnsupported)
     }
     func createLabel(account: AccountID, name: String) async throws -> MailLabel {
         throw MailError(Words.labelsUnsupported)

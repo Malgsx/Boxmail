@@ -446,13 +446,20 @@ enum LiveMap {
     }
 
     /// Which Mac and how its mail stands: the stream's health first (the phone can't speak for
-    /// the Mac while it can't reach it), then the Mac's network, then the accounts' sync. "Up to
-    /// date at" is the time by which every account had been checked: the oldest of the newest
-    /// check of each.
+    /// the Mac while it can't reach it), then the Mac's network, then the accounts' sync. Only
+    /// accounts able to sync count: one stopped until the person acts (signed out, its
+    /// certificate, no space; `stopped`) has its own red line in the foot and would otherwise
+    /// hold the time back for as long as it stays stopped. "Up to date at" is the time by which
+    /// every other account had been checked: the oldest of the newest check of each. An account
+    /// the Mac retries by itself still counts. Every account stopped: "Not syncing".
     static func status(_ page: DirectoryPage?, stream: Stream, now: Date) -> ConnectionState.Status {
         if stream == .down { return .reconnecting }
         guard let page else { return .connecting }
-        let accounts = page.accounts
+        let accounts = page.accounts.filter { !stopped($0) }
+        if accounts.isEmpty && !page.accounts.isEmpty {
+            if case .offline = page.network { return .offline(since: nil) }
+            return .notSyncing
+        }
         let offlineTroubles = accounts.compactMap { a -> Date? in
             guard let t = a.trouble, t.kind == "Offline", t.reason != "serverUnreachable" else { return nil }
             return t.sinceMs > 0 ? Date(ms: t.sinceMs) : .distantFuture
@@ -520,6 +527,7 @@ enum LiveMap {
             switch f {
             case .provider(let p):
                 let reason = p.reason
+                if reason == "nestedFoldersDisabled" { return MailError(Words.nestingDisabled) }
                 if reason == "labelsGmailOnly" { return MailError(Words.labelsUnsupported) }
                 if reason == "modifyScopeRequired" { return MailError(Words.readOnlyLine) }
                 if p.status == 409 || reason.contains("xists") || reason.contains("onflict") { return MailError(Words.labelExists(kind)) }

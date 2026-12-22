@@ -189,6 +189,10 @@ import Testing
         await #expect(throws: MailError.self) { _ = try await demo(.listFails).listPage(place: .allInboxes, tab: .important, after: nil, limit: 10) }
         #expect(await demo(.notPaired).connection().status == .notPaired)
         #expect(try await demo(.signInNeeded).directory().accounts[0].trouble?.kind == .signIn)
+        // One account signed out: the others are still up to date. All of them: not syncing.
+        if case .upToDate = await demo(.signInNeeded).connection().status {} else { Issue.record("signInNeeded should be up to date") }
+        #expect(try await demo(.allSignInNeeded).directory().accounts.allSatisfy { $0.trouble?.kind == .signIn })
+        #expect(await demo(.allSignInNeeded).connection().status == .notSyncing)
         let first = try await demo(.firstSync).directory()
         #expect(first.firstDownload)
     }

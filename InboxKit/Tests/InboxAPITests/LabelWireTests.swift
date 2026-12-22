@@ -8,6 +8,11 @@ import Testing
 @Suite struct LabelWireTests {
     let key = ConversationKey(account: "alpha", id: "alpha:g:t:1a2258345d000013")
 
+    @Test func nestingPreference() throws {
+        #expect(try encodeJSON(.nestedFolders(enabled: nil)) == j(#"{"command":{"NestedFolders":{}}}"#))
+        #expect(try encodeJSON(.nestedFolders(enabled: false)) == j(#"{"command":{"NestedFolders":{"enabled":false}}}"#))
+    }
+
     @Test func createLabel() throws {
         #expect(try encodeJSON(.createLabel(account: "alpha", name: "Projects/2027"))
             == j(#"{"command":{"CreateLabel":{"account":"alpha","name":"Projects/2027"}}}"#))

@@ -30,7 +30,7 @@ final class NotificationCoordinator: NSObject {
     /// The session (by generation) whose registration the Mac has confirmed taken away: not asked
     /// again on each return to the foreground while notifications stay off. A failed attempt
     /// leaves it unset, so the next one tries again.
-    @ObservationIgnored private var unregisteredFor: Int?
+    @ObservationIgnored private var unregisteredFor: (generation: Int, mac: String?)?
     @ObservationIgnored private var restoring: Task<Void, Never>?
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var syncing: Task<String?, Never>?
@@ -93,7 +93,7 @@ final class NotificationCoordinator: NSObject {
             }
             if on {
                 UIApplication.shared.registerForRemoteNotifications()
-            } else if unregisteredFor != session.generation {
+            } else if unregisteredFor?.generation != session.generation || unregisteredFor?.mac != session.servingMac {
                 // Either notifications are off in settings or iOS permission was revoked:
                 // make sure any prior Mac registration is removed (once; a failed one again).
                 sync()
@@ -191,15 +191,31 @@ final class NotificationCoordinator: NSObject {
                     }
                     return
                 }
-                let kept = try await push.preferences()
-                guard session.push === push, on, let token else { return }
-                var outgoing = prefs
-                if let kept { outgoing.replaceHandoffs(with: kept) }
-                try await push.register(token: token, environment: .thisBuild, topic: Self.topic, prefs: outgoing)
-                unregisteredFor = nil
+                do {
+                    let serving = session.servingMac
+                    let kept = try await push.preferences()
+                    guard session.push === push, on, let token else { return }
+                    var outgoing = prefs
+                    // Only merge handoffs when still bound to the same server (never copy Mac A's handoff to Mac B).
+                    if let kept, session.servingMac == serving { outgoing.replaceHandoffs(with: kept) }
+                    try await push.register(token: token, environment: .thisBuild, topic: Self.topic, prefs: outgoing)
+                    unregisteredFor = nil
+                } catch {
+                    // The Mac in use didn't take it: the others still do, so one that takes over
+                    // can notify this iPhone.
+                    await syncStandby(session)
+                    throw error
+                }
+                await syncStandby(session)
             } else {
-                try await push.unregister()
-                if session.push === push { unregisteredFor = session.generation }
+                do {
+                    try await push.unregister()
+                } catch {
+                    await session.unregisterStandbyPush()
+                    throw error
+                }
+                if session.push === push { unregisteredFor = (session.generation, session.servingMac) }
+                await session.unregisterStandbyPush()
             }
             problem = nil
         } catch PushClientError.unsupported {
@@ -207,6 +223,14 @@ final class NotificationCoordinator: NSObject {
         } catch {
             problem = "Your Mac couldn't be reached to save this. It's tried again next time Box Mail opens."
         }
+    }
+
+    /// The registration on the person's other Macs too, so one that takes over while the app is
+    /// closed notifies this iPhone at once. Best effort, and never with a link handoff (those stay
+    /// with the Mac in use).
+    private func syncStandby(_ session: AppSession) async {
+        guard on, let token, session.phase == .mail else { return }
+        await session.syncStandbyPush(token: token, environment: .thisBuild, topic: Self.topic, prefs: prefs)
     }
 
     func handOff(_ link: LinkHandoffRequest) async -> String? {

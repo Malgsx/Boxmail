@@ -24,6 +24,15 @@ An unofficial iPhone app for [Crypt](https://github.com/anomalyco/crypt). Box Ma
 - **Notifications**: configurable per-account alerts and VIP senders (requires an external Mac notifier and Apple Push Notifications).
 - **Pairing**: scan the QR code your Mac shows, or paste the pairing link. The phone makes a P-256 **device key** (kept in the Keychain) and uses it to sign in from then on; you can sign a device out from the Mac.
 
+## Connect another machine
+
+Both machines need a running, compatible Crypt service with mesh access to each other. The phone uses the same trusted mail network for primary and fallback connections. The helper requires Python 3 and runs locally on each machine.
+
+1. On the existing server, run `python3 scripts/join-machine.py invite`. The invitation works once and expires in five minutes.
+2. On the new machine, run `python3 scripts/join-machine.py join`. Paste the invitation at the prompt, review the account plan and type `join` to confirm. Use `preview` instead of `join` to inspect only. For a custom profile, put `--profile PATH` before the command.
+3. In **Settings → Machines → Connect a machine**, refresh the list. Choose a machine and tap **Connect** to make it primary. An optional direct address must present the machine's own TLS key unless it is already a trusted tunnel.
+4. In **Settings → Machines → Fallback**, pick a different machine or leave it on **Automatic**. Box Mail tries your pick first, then other available machines. It switches back when the primary is reachable, caught up and idle.
+
 ## How it fits together
 
 ```

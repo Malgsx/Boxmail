@@ -107,7 +107,7 @@ private func providerFault(_ reason: String, status: Int? = nil) -> String {
     #expect(mac.commands("DeleteLabel").last == .object(["account": .string("mail"), "label": .string("mail:g:l:Label_7")]))
 }
 
-@Test func anIMAPFolderIsMadeAndASlashIsRefusedFirst() async throws {
+@Test func anIMAPFolderCanBeNested() async throws {
     let mac = FakeMac { name, command, _ in
         name == "CreateLabel" ? .json(#"{"answer":{"Label":{"undo":4,"label":"work:box:UmVjZWlwdHM"}}}"#) : labelled(name, command)
     }
@@ -115,9 +115,23 @@ private func providerFault(_ reason: String, status: Int? = nil) -> String {
     let made = try await live.createLabel(account: UIAccountID("work"), name: "Bills")
     #expect(made.id == LabelID("work:box:UmVjZWlwdHM"))
     #expect(made.leaf == nil)
-    await #expect(throws: MailError(Words.slashInFolder)) { _ = try await live.createLabel(account: UIAccountID("work"), name: "A/B") }
+    let child = try await live.createLabel(account: UIAccountID("work"), name: "PNA/Iphone")
+    #expect(child.depth == 1 && child.leaf == "Iphone")
+    await #expect(throws: MailError(Words.badLabelName(.imap))) { _ = try await live.createLabel(account: UIAccountID("work"), name: "A//B") }
     await #expect(throws: MailError(Words.badLabelName(.imap))) { _ = try await live.createLabel(account: UIAccountID("work"), name: "   ") }
-    #expect(mac.commands("CreateLabel").count == 1)
+    #expect(mac.commands("CreateLabel").count == 2)
+}
+
+@Test func nestedFolderSettingUsesThePairedMac() async throws {
+    let mac = FakeMac { name, command, _ in
+        if name == "NestedFolders" {
+            return command == .object([:]) ? .json(#"{"answer":{"NestedFolders":true}}"#) : .json(#"{"answer":{"NestedFolders":false}}"#)
+        }
+        return labelled(name, command)
+    }
+    let live = service(mac)
+    #expect(try await live.nestedFolders(enabled: nil))
+    #expect(try await live.nestedFolders(enabled: false) == false)
 }
 
 @Test func labelFailuresSaySoPlainly() async throws {
@@ -130,6 +144,10 @@ private func providerFault(_ reason: String, status: Int? = nil) -> String {
     reply.value = providerFault("labelExists", status: 409)
     await #expect(throws: MailError(Words.labelExists(.imap))) { _ = try await live.createLabel(account: UIAccountID("work"), name: "Receipts") }
     await #expect(throws: MailError(Words.labelExists(.google))) { _ = try await live.createLabel(account: UIAccountID("mail"), name: "Trips") }
+    reply.value = providerFault("nestedFoldersDisabled")
+    await #expect(throws: MailError(Words.nestingDisabled)) {
+        _ = try await live.createLabel(account: UIAccountID("work"), name: "PNA/Android")
+    }
     reply.value = providerFault("labelsGmailOnly")
     await #expect(throws: MailError(Words.labelsUnsupported)) {
         try await live.renameLabel(account: UIAccountID("work"), label: LabelID("work:receipts"), to: "Bills")

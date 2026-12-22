@@ -56,8 +56,66 @@ private func directoryPage(_ name: String) throws -> DirectoryPage {
     #expect(LiveMap.box(for: .allMail, in: page) == .live)
     #expect(LiveMap.scope(for: .starred, in: page) == .starred)
     #expect(LiveMap.scope(for: .label(UIAccountID("work"), LabelID("work:receipts")), in: page) == .mailbox("work:receipts"))
-    // "Up to date at" the oldest account's newest check.
+    // "Up to date at" the oldest newest check of the accounts able to sync (all of them here).
     #expect(LiveMap.status(page, stream: .up, now: Date()) == .upToDate(at: Date(ms: 1_796_000_000_000)))
+}
+
+private func statusOf(_ accounts: [String], network: String = "Unmetered") throws -> ConnectionState.Status {
+    guard case .directory(let page) = try Fixture.answer(json: J.directory(network: network, accounts: accounts)) else {
+        throw TestFailure(description: "dir")
+    }
+    return LiveMap.status(page, stream: .up, now: Date(ms: 1_796_000_000_000))
+}
+
+private let signedOut = #"{"kind":"SignIn","since_ms":1795700000000,"attempts":3,"next_attempt_ms":null,"reason":null}"#
+
+@Test func aSignedOutAccountDoesntHoldUpToDateBack() throws {
+    // Google's sign-in ran out three days ago and its last check froze there; the other accounts
+    // were checked a minute ago. The foot says the minute ago, and Google's red line says why it's apart.
+    let fresh: Int64 = 1_796_000_000_000
+    let google = J.account("google", name: "Google", kind: "google", trouble: signedOut, synced: 1_795_700_000_000)
+    let accounts = [google, J.account("main", name: "Main", synced: fresh), J.account("jchlabs", name: "jchlabs", synced: fresh - 30_000)]
+    // The healthy ones' oldest check, not Google's frozen one.
+    #expect(try statusOf(accounts) == .upToDate(at: Date(ms: fresh - 30_000)))
+    // The same when the engine also says SignInNeeded, or the trouble is the certificate or storage.
+    let syncSays = J.account("google", name: "Google", kind: "google", sync: #""SignInNeeded""#, synced: 1_795_700_000_000)
+    #expect(try statusOf([syncSays, J.account("main", name: "Main", synced: fresh)]) == .upToDate(at: Date(ms: fresh)))
+    for kind in ["Certificate", "Storage"] {
+        let t = signedOut.replacingOccurrences(of: "SignIn", with: kind)
+        let a = J.account("google", name: "Google", kind: "google", trouble: t, synced: 1_795_700_000_000)
+        #expect(try statusOf([a, J.account("main", name: "Main", synced: fresh)]) == .upToDate(at: Date(ms: fresh)))
+    }
+}
+
+@Test func everyAccountSignedOutIsNotSyncing() throws {
+    let accounts = [J.account("google", name: "Google", kind: "google", trouble: signedOut, synced: 1_795_700_000_000),
+                    J.account("main", name: "Main", trouble: signedOut, synced: 1_795_800_000_000)]
+    #expect(try statusOf(accounts) == .notSyncing)
+    #expect(Words.connectionLine(.notSyncing, clock: MailClock()) == "Not syncing")
+    // The Mac's network gone wins: offline, as before.
+    #expect(try statusOf(accounts, network: "Offline") == .offline(since: nil))
+}
+
+@Test func anOlderHealthyOrRetryingAccountStillCounts() throws {
+    // Merely older, or retrying by itself (the server refusing, unavailable, rate limited, not
+    // answering): it still counts, so the time stays the oldest check of the accounts that sync.
+    let fresh: Int64 = 1_796_000_000_000
+    let older = fresh - 600_000
+    #expect(try statusOf([J.account("a", name: "A", synced: fresh), J.account("b", name: "B", synced: older)])
+            == .upToDate(at: Date(ms: older)))
+    for kind in ["ServerRefusing", "RateLimited", "Unavailable", "Other"] {
+        let t = signedOut.replacingOccurrences(of: "SignIn", with: kind)
+        let retrying = J.account("b", name: "B", trouble: t, synced: older)
+        #expect(try statusOf([J.account("a", name: "A", synced: fresh), retrying]) == .upToDate(at: Date(ms: older)))
+    }
+    // A signed-out account beside them still doesn't count.
+    let google = J.account("google", name: "Google", kind: "google", trouble: signedOut, synced: 1_795_700_000_000)
+    #expect(try statusOf([google, J.account("a", name: "A", synced: fresh), J.account("b", name: "B", synced: older)])
+            == .upToDate(at: Date(ms: older)))
+    // Every account able to sync offline, the signed-out one aside: offline, as before.
+    let off = #"{"kind":"Offline","since_ms":1795990000000,"attempts":1,"next_attempt_ms":null,"reason":"networkGone"}"#
+    #expect(try statusOf([google, J.account("a", name: "A", trouble: off, synced: fresh)])
+            == .offline(since: Date(ms: 1_795_990_000_000)))
 }
 
 @Test func readOnlyFollowsUpstreamRights() throws {

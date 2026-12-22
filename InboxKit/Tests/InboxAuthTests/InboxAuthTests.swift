@@ -565,3 +565,74 @@ func endpointSelectionFallsThroughWithoutSendingOldToken() async throws {
     try await expectError(.noUsableEndpoint) { try await f.manager.token(for: oldEndpoint) }
     try await f.http.checkFinished()
 }
+
+// A short key session on a standby Mac (its push registration), leaving the session in use alone.
+
+private let standbyID = "s_698bea63dc44a344"
+
+#if canImport(Testing)
+@Test
+#endif
+func temporarySessionSignsInElsewhereWithoutTouchingTheSessionInUse() async throws {
+    let f = try Fixture()
+    try await f.pair()
+    let endpoint = try require(await f.manager.endpoint)
+    let state = await f.manager.state
+    let saved = try f.sessions.read()
+    let standby = try require(AuthEndpoint(url: "wss://next.example", trust: .web, serverID: standbyID, pin: nil))
+    await f.enqueueKeySession(server: standbyID, authority: "next.example", token: "standby.session")
+
+    let signedIn = try await f.manager.temporarySession(racing: [standby], stagger: .milliseconds(10), within: .seconds(2))
+    try check(signedIn.endpoint == standby && signedIn.token == "standby.session")
+    // Nothing of the Mac in use changed: endpoint, state, what's saved, the bearer it hands out.
+    try check(await f.manager.endpoint == endpoint)
+    try check(await f.manager.state == state)
+    try check(try f.sessions.read() == saved)
+    try check(try await f.manager.token(for: endpoint) == pairingToken)
+    // The standby's bearer is never handed to a client for it through the manager.
+    try await expectError(.noUsableEndpoint) { try await f.manager.token(for: standby) }
+    try await f.http.checkFinished()
+}
+
+#if canImport(Testing)
+@Test
+#endif
+func temporarySessionFailsCleanlyWhenNoAddressAnswers() async throws {
+    let f = try Fixture()
+    try await f.pair()
+    let endpoint = try require(await f.manager.endpoint)
+    let state = await f.manager.state
+    let saved = try f.sessions.read()
+    let standby = try require(AuthEndpoint(url: "wss://next.example", trust: .web, serverID: standbyID, pin: nil))
+    await f.http.enqueue("POST", "/auth/key/challenge") { request, endpoint in
+        try check(request.value(forHTTPHeaderField: "Authorization") == nil, "the bearer in use went to the standby")
+        try check(endpoint?.serverID == standbyID)
+        throw AuthError.networkFailure
+    }
+    try await expectError(.networkFailure) {
+        try await f.manager.temporarySession(racing: [standby], stagger: .milliseconds(10), within: .seconds(2))
+    }
+    // Refused there (a removed key): also just an error, and the session in use is still fine.
+    await f.enqueueKeySession(server: standbyID, authority: "next.example", error: response("", status: 401))
+    await f.enqueueKeySession(server: standbyID, authority: "next.example", error: response("", status: 401))
+    try await expectError(.keySessionRejected) {
+        try await f.manager.temporarySession(racing: [standby], stagger: .milliseconds(10), within: .seconds(2))
+    }
+    try await expectError(.noUsableEndpoint) { try await f.manager.temporarySession(racing: []) }
+    try check(await f.manager.endpoint == endpoint)
+    try check(await f.manager.state == state)
+    try check(try f.sessions.read() == saved)
+    try check(try await f.manager.token() == pairingToken)
+    try await f.http.checkFinished()
+}
+
+#if canImport(Testing)
+@Test
+#endif
+func temporarySessionNeedsAPairing() async throws {
+    let f = try Fixture()
+    let standby = try require(AuthEndpoint(url: "wss://next.example", trust: .web, serverID: standbyID, pin: nil))
+    try await expectError(.notSignedIn) { try await f.manager.temporarySession(racing: [standby]) }
+    try check(await f.manager.state == .signedOut)
+    try await f.http.checkFinished()
+}

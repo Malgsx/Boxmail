@@ -15,6 +15,8 @@ public actor DemoMailService: MailService {
         case offline
         /// Work needs to be signed in again.
         case signInNeeded
+        /// Every account needs to be signed in again: nothing syncs ("Not syncing").
+        case allSignInNeeded
         /// Every list fails to load.
         case listFails
         /// No Mac paired yet.
@@ -99,6 +101,11 @@ public actor DemoMailService: MailService {
         case .signInNeeded:
             accounts[0].trouble = AccountTrouble(.signIn)
             accounts[0].sync = .signInNeeded
+        case .allSignInNeeded:
+            for i in accounts.indices {
+                accounts[i].trouble = AccountTrouble(.signIn)
+                accounts[i].sync = .signInNeeded
+            }
         case .offline:
             let since = now.addingTimeInterval(-25 * 60)
             for i in accounts.indices { accounts[i].trouble = AccountTrouble(.offline, since: since) }
@@ -245,6 +252,8 @@ public actor DemoMailService: MailService {
         case .notPaired: return ConnectionState(macName: nil, status: .notPaired)
         case .offline: return ConnectionState(macName: macName, status: .offline(since: syncedAt.addingTimeInterval(-25 * 60)))
         case .firstSync: return ConnectionState(macName: macName, status: .syncing)
+        // As LiveMap.status: an account waiting for the person doesn't hold the time back; all of them: not syncing.
+        case .allSignInNeeded: return ConnectionState(macName: macName, status: .notSyncing)
         default: return ConnectionState(macName: macName, status: .upToDate(at: syncedAt))
         }
     }
@@ -406,10 +415,22 @@ public actor DemoMailService: MailService {
         return i
     }
 
+    private var nestingEnabled = true
+    public func nestedFolders(enabled: Bool?) async throws -> Bool {
+        if let enabled { nestingEnabled = enabled }
+        return nestingEnabled
+    }
+
     private func validName(_ name: String, in a: Account, except: LabelID? = nil) throws -> String {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { throw MailError(Words.badLabelName(a.kind)) }
-        if a.kind == .imap, clean.contains("/") { throw MailError(Words.slashInFolder) }
+        if a.kind == .imap, clean.contains("/") {
+            if except != nil { throw MailError(Words.slashInFolder) }
+            if !nestingEnabled { throw MailError(Words.nestingDisabled) }
+            if clean.components(separatedBy: "/").contains(where: { $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                throw MailError(Words.badLabelName(a.kind))
+            }
+        }
         if a.labels.contains(where: { $0.id != except && $0.name.lowercased() == clean.lowercased() }) {
             throw MailError(Words.labelExists(a.kind))
         }
@@ -420,8 +441,22 @@ public actor DemoMailService: MailService {
         await pause()
         let i = try writableAccount(id)
         let clean = try validName(name, in: accounts[i])
-        let label = MailLabel(id: LabelID("\(id.rawValue)/\(nextID("l"))"), name: clean)
+        let parts = clean.components(separatedBy: "/")
+        func make(_ depth: Int) -> MailLabel {
+            MailLabel(id: LabelID("\(id.rawValue)/\(nextID("l"))"), name: parts.prefix(depth + 1).joined(separator: "/"),
+                      depth: depth, leaf: depth == 0 ? nil : parts[depth])
+        }
+        if accounts[i].kind == .imap {
+            for depth in parts.indices.dropLast() {
+                let parent = make(depth)
+                if !accounts[i].labels.contains(where: { $0.name.lowercased() == parent.name.lowercased() }) {
+                    accounts[i].labels.append(parent)
+                }
+            }
+        }
+        let label = make(parts.count - 1)
         accounts[i].labels.append(label)
+        if parts.count > 1 { accounts[i].labels.sort { $0.name < $1.name } }
         emit(.directory)
         return label
     }

@@ -36,6 +36,35 @@ public struct AuthStores: Sendable {
     }
 }
 
+/// One of the person's Macs as Settings lists it.
+public struct PairedMac: Identifiable, Equatable, Sendable {
+    public var id: String
+    /// The Mac's name ("Mac" when it gives none).
+    public var name: String
+    /// `"desktop"` or `"portable"`, when the Mac says.
+    public var kind: String?
+    /// How the Mac in use last said this one stands: `"here"`, `"connected"`, `"unreachable"`…
+    public var state: String
+    /// The Mac in use.
+    public var isCurrent: Bool
+    /// The Mac the person picked.
+    public var isChosen: Bool
+    /// The Mac the person picked to go to first when the preferred one stops answering.
+    public var isFallback: Bool
+    public var isReachable: Bool { state != "unreachable" }
+
+    public init(id: String, name: String, kind: String?, state: String, isCurrent: Bool, isChosen: Bool,
+                isFallback: Bool = false) {
+        self.id = id
+        self.name = name.isEmpty ? "Server" : name
+        self.kind = kind
+        self.state = state
+        self.isCurrent = isCurrent
+        self.isChosen = isChosen
+        self.isFallback = isFallback
+    }
+}
+
 /// The app's one session: which Mac it's paired with, the mail service for it, and the way
 /// between Connect and the mailbox. Show `InboxRootView(service: session.service, …)` with
 /// `.id(session.generation)`, so the screens start over whenever the service is replaced.
@@ -89,6 +118,26 @@ public final class AppSession {
         guard let macName else { return nil }
         return standby.map { "\(macName) (\($0))" } ?? macName
     }
+    /// The server id of the Mac being switched to from Settings (`selectMac`); nil when idle.
+    public internal(set) var switchingToMac: String?
+    /// Whether the person picked a Mac in Settings, rather than letting the app choose.
+    public var hasManualMacChoice: Bool { roster?.chosen != nil }
+    /// The person's Macs, for Settings: desktops, then portables, then by name. Empty unless the
+    /// mail is open and the Macs have been heard from.
+    public var pairedMacs: [PairedMac] {
+        guard phase == .mail, let roster else { return [] }
+        func rank(_ kind: String?) -> Int { kind == "portable" ? 1 : 0 }
+        return roster.servers.map { s in
+            PairedMac(id: s.id, name: s.name.isEmpty ? "Server" : s.name, kind: s.kind, state: s.state,
+                      isCurrent: s.id == servingMac, isChosen: s.id == roster.chosen,
+                      isFallback: s.id == roster.activeFallback)
+        }.sorted { a, b in
+            if rank(a.kind) != rank(b.kind) { return rank(a.kind) < rank(b.kind) }
+            let byName = a.name.localizedCaseInsensitiveCompare(b.name)
+            if byName != .orderedSame { return byName == .orderedAscending }
+            return a.id < b.id
+        }
+    }
 
     @ObservationIgnored let stores: AuthStores
     @ObservationIgnored private let authHTTP: any AuthHTTPClient
@@ -98,7 +147,8 @@ public final class AppSession {
     @ObservationIgnored var activeTransport: (any HTTPTransport)?
     /// Moving between the person's Macs (AppSession+Macs.swift).
     @ObservationIgnored let failover: FailoverTiming
-    @ObservationIgnored var roster: MacRoster?
+    /// Observed: Settings lists the Macs from it.
+    var roster: MacRoster?
     @ObservationIgnored var switching = false
     @ObservationIgnored var lastFailedSwitch: ContinuousClock.Instant?
     @ObservationIgnored var unansweredMac: String?
@@ -311,6 +361,10 @@ public final class AppSession {
         do {
             try await live.renameAccount(account, to: name)
             return nil
+        } catch InboxError.fault(.invalid) {
+            return "Your Mac didn't accept that name. It may already be used by another account."
+        } catch InboxError.fault(.full) {
+            return "That name is already used on your Mac. Pick another."
         } catch {
             return "The name couldn't be changed. Check the connection to your Mac and try again."
         }
@@ -336,6 +390,7 @@ public final class AppSession {
             said = "Signed out on this iPhone. Your Mac couldn't be reached, so remove this iPhone in Inbox's Settings there."
         }
         notice = said
+        switchingToMac = nil
         macName = nil
         macAddress = nil
         replace(with: UnpairedMailService(), phase: .connect)
@@ -353,6 +408,7 @@ public final class AppSession {
         drawerOrder.reset()
         await forgetLocally()
         notice = nil
+        switchingToMac = nil
         macName = nil
         macAddress = nil
         replace(with: UnpairedMailService(), phase: .connect)
@@ -361,17 +417,10 @@ public final class AppSession {
     /// How long leaving waits for the Mac to drop this iPhone's push registration.
     @ObservationIgnored var unregisterTimeout: Duration = .seconds(3)
 
-    /// Takes this iPhone's push registration away on the Mac, before the keys and the session go;
-    /// gives up after `unregisterTimeout`.
+    /// Takes this iPhone's push registration away on the Mac in use and on every standby Mac in the
+    /// roster, all at once, before the keys and the session go; gives up after `unregisterTimeout`.
     func unregisterPush() async {
-        guard let push else { return }
-        let timeout = unregisterTimeout
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { try? await push.unregister() }
-            group.addTask { try? await Task.sleep(for: timeout) }
-            await group.next()
-            group.cancelAll()
-        }
+        await unregisterPush(including: push)
     }
 
     private func forgetLocally() async {

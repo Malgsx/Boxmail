@@ -254,6 +254,8 @@ final class FakeMac: HTTPTransport, @unchecked Sendable {
     var other: [String] { lock.withLock { _other } }
     /// How long those take to answer (a Mac that's gone: long).
     var otherDelay: Duration = .zero
+    /// How long a command takes to answer, by its name and how many of that name came before it.
+    var commandDelay: @Sendable (_ name: String, _ index: Int) -> Duration = { _, _ in .zero }
 
     init(_ handler: @escaping Handler) { self.handler = handler }
 
@@ -290,10 +292,12 @@ final class FakeMac: HTTPTransport, @unchecked Sendable {
               let (name, command) = Self.name(of: body) else {
             return (Data(), HTTPResponseHead(status: 404))
         }
-        let h = lock.withLock { () -> Handler in
+        let (h, wait) = lock.withLock { () -> (Handler, Duration) in
+            let index = _sent.filter { $0.name == name }.count
             _sent.append(Sent(path: path, name: name, command: command, bearer: bearer))
-            return handler
+            return (handler, commandDelay(name, index))
         }
+        if wait > .zero { try await Task.sleep(for: wait) }
         switch h(name, command, bearer) {
         case .json(let s): return (Data(s.utf8), HTTPResponseHead(status: 200))
         case .status(let s): return (Data(), HTTPResponseHead(status: s))

@@ -22,6 +22,7 @@ public enum Answer: Sendable, Hashable, Decodable {
     case undone
     case configured
     case removed
+    case nestedFolders(Bool)
     case count(Int)
     case located(ConversationKey)
     case summaries([Summary])
@@ -65,6 +66,7 @@ public enum Answer: Sendable, Hashable, Decodable {
         case "Label":
             let f = try v.fields()
             self = .label(undo: try f.req("undo"), label: try f.get("label", ""))
+        case "NestedFolders": self = .nestedFolders(try v.value())
         case "Count": self = .count(try v.value())
         case "Located": self = .located(try v.value())
         case "Summaries": self = .summaries(try v.value())
@@ -100,6 +102,7 @@ public enum Answer: Sendable, Hashable, Decodable {
         case .undone: return "Undone"
         case .configured: return "Configured"
         case .removed: return "Removed"
+        case .nestedFolders: return "NestedFolders"
         case .count: return "Count"
         case .located: return "Located"
         case .summaries: return "Summaries"

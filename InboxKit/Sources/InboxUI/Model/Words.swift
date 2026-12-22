@@ -53,6 +53,7 @@ public enum Words {
     public static let folderNotEmpty = "Empty this folder before deleting it."
     public static let labelsUnsupported = "This account doesn't support changing folders here."
     public static func badLabelName(_ kind: AccountKind) -> String { "That name can't be used for a \(kind.labelNoun)." }
+    public static let nestingDisabled = "Turn on Nested folders in Settings to create a subfolder."
     public static let slashInFolder = "A folder's name can't contain “/”."
     public static func labelGone(_ kind: AccountKind) -> String { "That \(kind.labelNoun) is gone already." }
     static let select = "Select"
@@ -199,6 +200,8 @@ public enum Words {
         case .reconnecting: reconnecting
         case .upToDate(let at): upToDate(at: at, clock: clock)
         case .syncing: "Syncing…"
+        // style.md: "Not syncing" is the foot's short form; the red lines under it say why.
+        case .notSyncing: "Not syncing"
         case .offline(let since): since.map { "Offline since \(clock.listDate($0))" } ?? offline
         }
     }

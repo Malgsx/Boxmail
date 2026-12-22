@@ -503,7 +503,13 @@ public actor LiveMailService: MailService {
         dirGeneration &+= 1
         let gen = dirGeneration
         let page = try await client.directory()
-        guard gen == dirGeneration else { return dir ?? page }
+        // A newer read is out: it keeps the stored page. This one is still answered with what it
+        // read unless the stored one is newer, so a read right after a change (a rename) never
+        // gets the page from before it.
+        guard gen == dirGeneration else {
+            if let dir, dir.revision > page.revision { return dir }
+            return page
+        }
         let first = dir == nil
         dir = page
         revision = max(revision, page.revision)
@@ -1060,13 +1066,23 @@ public actor LiveMailService: MailService {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    public func nestedFolders(enabled: Bool?) async throws -> Bool {
+        try await guarded {
+            guard case .nestedFolders(let on) = try await client.send(.nestedFolders(enabled: enabled)) else {
+                throw MailError(Words.labelsUnsupported)
+            }
+            return on
+        }
+    }
+
     public func createLabel(account: InboxUI.AccountID, name: String) async throws -> MailLabel {
         try await guarded {
             let (a, kind) = try await labelAccount(account)
             let clean = Self.cleanName(name)
             guard !clean.isEmpty else { throw MailError(Words.badLabelName(kind)) }
-            // The engine reads "/" in an IMAP folder's name as nesting, and refuses it.
-            if kind == .imap, clean.contains("/") { throw MailError(Words.slashInFolder) }
+            if kind == .imap, clean.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) { throw MailError(Words.badLabelName(kind)) }
             let done = try await labelChange(kind: kind) { try await client.createLabel(account: a.id, name: clean) }
             let leaf = clean.split(separator: "/").last.map(String.init)
             return MailLabel(id: LiveID.label(done.label), name: clean, depth: max(0, clean.split(separator: "/").count - 1),

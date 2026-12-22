@@ -31,7 +31,8 @@ public enum Command: Sendable, Hashable, Encodable {
     case renameAccount(AccountID, name: String)
 
     // Labels and folders
-    /// Gmail: a new label ("A/B" nests it under A). IMAP: a new top-level folder. A name in use
+    case nestedFolders(enabled: Bool?)
+    /// Gmail or IMAP: "A/B" nests B under A. A name in use
     /// is Provider "labelExists". Answers `Label { undo, label }`.
     case createLabel(account: AccountID, name: String)
     /// Gmail: rename a label (`label`: its full `BoxInfo.id`). Answers `Label`.
@@ -105,6 +106,7 @@ public enum Command: Sendable, Hashable, Encodable {
         case .people: return "People"
         case .checkNow: return "CheckNow"
         case .renameAccount: return "RenameAccount"
+        case .nestedFolders: return "NestedFolders"
         case .createLabel: return "CreateLabel"
         case .renameLabel: return "RenameLabel"
         case .deleteLabel: return "DeleteLabel"
@@ -174,6 +176,8 @@ public enum Command: Sendable, Hashable, Encodable {
             try encoder.encodeVariant(n, account)
         case .renameAccount(let account, let name):
             try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(name, "name") }
+        case .nestedFolders(let enabled):
+            try encoder.encodeVariant(n) { f in try f.putIfPresent(enabled, "enabled") }
         case .createLabel(let account, let name):
             try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(name, "name") }
         case .renameLabel(let account, let label, let name):

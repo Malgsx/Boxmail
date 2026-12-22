@@ -206,6 +206,44 @@ private let device = "026c10fd93a074cd"
     #expect(copying.failoverOrder(from: mini.id) == [air.id])
 }
 
+@Test func aRosterKeptBeforeMacsCouldBePickedReadsAsAutomatic() throws {
+    let legacy = #"{"mesh":"m_1","paired":"\#(mini.id)","servers":[],"accounts":[],"good":{},"keyListed":true}"#
+    let roster = try JSONDecoder().decode(MacRoster.self, from: Data(legacy.utf8))
+    #expect(roster.chosen == nil && roster.paired == mini.id && roster.keyListed)
+    // And one saved with a pick keeps it.
+    var picked = roster
+    picked.chosen = air.id
+    let store = InMemorySessionStore()
+    try MacRosterStore(store).save(picked)
+    #expect(MacRosterStore(store).load()?.chosen == air.id)
+}
+
+@Test func aPickedMacIsPreferredWhileItStaysInTheMesh() throws {
+    var roster = try need(MacRoster.taking(try meshView(twoMacs(device: device)), toldBy: mini.id,
+                                           deviceID: device, over: nil, paired: mini.id))
+    #expect(roster.chosen == nil && roster.preferred == mini.id && roster.automaticPreferred == mini.id)
+    roster.chosen = air.id
+    #expect(roster.preferred == air.id && roster.automaticPreferred == mini.id)
+    // On the mini, the Air (answering, in step) is where to go back to.
+    #expect(roster.returnTarget(from: mini.id) == air.id)
+    #expect(roster.returnTarget(from: air.id) == nil)
+
+    // A newer list keeps the pick.
+    let again = try need(MacRoster.taking(try meshView(twoMacs(device: device)), toldBy: mini.id,
+                                          deviceID: device, over: roster, paired: mini.id))
+    #expect(again.chosen == air.id && again.preferred == air.id)
+
+    // The Air removed from the mesh: the pick goes with it.
+    let airGone = #"{"self":"\#(mini.id)","servers":[{"id":"\#(mini.id)","name":"Mac mini","key":"\#(mini.text)","protocol":1,"state":"here","addresses":[]},{"id":"\#(air.id)","name":"MacBook Air","key":"\#(air.text)","protocol":1,"state":"removed","addresses":[]}],"devices":[{"id":"\#(device)","key":"K","removed_ms":null}]}"#
+    let after = try need(MacRoster.taking(try meshView(airGone), toldBy: mini.id, deviceID: device, over: again, paired: mini.id))
+    #expect(after.chosen == nil && after.preferred == mini.id)
+
+    // A pick of a Mac not in the roster is passed over.
+    var stray = roster
+    stray.chosen = "s_0000000000000000"
+    #expect(stray.preferred == mini.id)
+}
+
 @Test func theWaysToAMacPutTheLastThatWorkedFirstAndPinItsKey() throws {
     var roster = try need(MacRoster.taking(try meshView(twoMacs(device: device)), toldBy: mini.id,
                                            deviceID: device, over: nil, paired: mini.id))
@@ -316,4 +354,30 @@ private let device = "026c10fd93a074cd"
     #expect(await !manager.answers(at: try way("tunnel.example")))
     #expect(await !manager.answers(at: try way("gone.example")))
     #expect(await !manager.answers(at: try way("slow.example"), within: .milliseconds(100)))
+}
+
+@Test func linuxAndWindowsServersAreAcceptedAndRankedAheadOfPortables() throws {
+    let linux = MacKey()
+    let windows = MacKey()
+    let json = """
+    {"self":"\(mini.id)","mesh":"m_multi","servers":[
+      {"id":"\(mini.id)","key":"\(mini.text)","name":"Mac Mini","kind":"desktop","state":"here","protocol":1,
+       "addresses":[{"url":"wss://mini.example","trust":"web","via":"tunnel"}]},
+      {"id":"\(air.id)","key":"\(air.text)","name":"MacBook Air","kind":"portable","state":"connected","protocol":1,
+       "addresses":[{"url":"wss://air.example","trust":"web","via":"tunnel"}]},
+      {"id":"\(linux.id)","key":"\(linux.text)","name":"Ubuntu Linux","kind":"server","state":"connected","protocol":1,
+       "addresses":[{"url":"wss://100.64.0.10:49741","trust":"key","via":"tailnet"},
+                    {"url":"wss://linux.example","trust":"web","via":"tunnel"}]},
+      {"id":"\(windows.id)","key":"\(windows.text)","name":"Windows Box","kind":"windows","state":"connected","protocol":1,
+       "addresses":[{"url":"wss://win.example","trust":"web","via":"tunnel"}]}
+    ],"accounts":[],"devices":[{"id":"d1","key":"k"}]}
+    """
+    let roster = try need(MacRoster.taking(try meshView(json), toldBy: mini.id, deviceID: "d1", over: nil, paired: mini.id))
+    #expect(roster.servers.count == 4)
+    #expect(roster.endpoints(for: linux.id).count == 2)
+    #expect(roster.endpoints(for: windows.id).count == 1)
+    let order = roster.failoverOrder(from: mini.id)
+    // Both Linux ("server") and Windows ("windows") always-on servers rank ahead of portable MacBook Air.
+    #expect(order.last == air.id)
+    #expect(Set(order.prefix(2)) == Set([linux.id, windows.id]))
 }

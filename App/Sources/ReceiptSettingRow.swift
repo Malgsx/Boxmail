@@ -10,7 +10,9 @@ struct ReceiptSettingRow: View {
         model = State(initialValue: ReceiptSettingModel(source: source))
     }
 
-    var body: some View {
+    // Each switch is its own Settings row (they overlapped when stacked in one); the footnote sits
+    // under the last of them with no line between.
+    @ViewBuilder var body: some View {
         let m = model.wrappedValue
         VStack(alignment: .leading, spacing: 6) {
             Toggle(ReceiptWords.title, isOn: Binding(get: { m.enabled }, set: { on in Task { await m.set(on) } }))
@@ -23,25 +25,26 @@ struct ReceiptSettingRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("receipts-not-ready")
             }
-            // Only on a Mac that can ask the recipient's mail app for one.
-            if m.state == .ready && m.canAsk {
-                Toggle(ReceiptWords.askByDefault, isOn: Binding(get: { m.askByDefault }, set: { on in Task { await m.setAskByDefault(on) } }))
-                    .accessibilityIdentifier("receipts-ask-by-default")
-            }
-            Group {
-                if m.state == .unsupported {
-                    Text(ReceiptWords.unsupported)
-                } else if let problem = m.problem {
-                    Text(problem).foregroundStyle(Color.red)
-                } else {
-                    Text(ReceiptWords.footnote + " " + ReceiptWords.contactsNote)
-                }
-            }
-            .font(.footnote)
-            .foregroundStyle(Color.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("receipts-footnote")
         }
         .task { await m.load() }
+        // Only on a Mac that can ask the recipient's mail app for one.
+        if m.state == .ready && m.canAsk {
+            Toggle(ReceiptWords.askByDefault, isOn: Binding(get: { m.askByDefault }, set: { on in Task { await m.setAskByDefault(on) } }))
+                .accessibilityIdentifier("receipts-ask-by-default")
+        }
+        Group {
+            if m.state == .unsupported {
+                Text(ReceiptWords.unsupported)
+            } else if let problem = m.problem {
+                Text(problem).foregroundStyle(Color.red)
+            } else {
+                Text(ReceiptWords.footnote + " " + ReceiptWords.contactsNote)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(Color.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .listRowSeparator(.hidden, edges: .top)
+        .accessibilityIdentifier("receipts-footnote")
     }
 }
