@@ -107,6 +107,7 @@ public struct InboxRootView: View {
             } else {
                 let created = InboxModel(service: service)
                 created.receiptSource = receipts
+                created.animateExternalMoves = true
                 model = created
                 ask = Self.askModel(asker, history: askHistory, for: created)
                 ask?.feedbackEnabled = feedback

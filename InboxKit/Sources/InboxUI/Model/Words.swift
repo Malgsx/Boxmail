@@ -10,6 +10,8 @@ public enum Words {
     public static let offlineLine = "You're offline. Mail comes in when you're back online."
     public static let connecting = "Opening your mail…"
     public static let reconnecting = "Reconnecting…"
+    /// The drawer's foot when the Mac won't let this iPhone in; the line under the band says why.
+    public static let notLetIn = "Can't sign in"
     public static let offline = "Offline"
     public static let markedDone = "Marked done"
     public static let markDone = "Mark done"
@@ -198,6 +200,7 @@ public enum Words {
         switch status {
         case .notPaired, .connecting: connecting
         case .reconnecting: reconnecting
+        case .refused: notLetIn
         case .upToDate(let at): upToDate(at: at, clock: clock)
         case .syncing: "Syncing…"
         // style.md: "Not syncing" is the foot's short form; the red lines under it say why.

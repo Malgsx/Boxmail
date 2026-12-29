@@ -152,4 +152,27 @@ import Testing
         let f = try #require(m.flight)
         #expect(!f.countsIncludeThem && m.arriving[tech] == 0)
     }
+
+    @Test func externalAutoClassifiedMoveFliesWhenEnabled() async throws {
+        let m = await loaded()
+        m.animateExternalMoves = true
+        let service = try #require(m.service as? DemoMailService)
+        let linear = m.rows.filter { $0.senders == "Linear" }
+        #expect(linear.count == 3)
+        _ = await service.carryOut("move all my Linear emails to the Technology folder")
+        await m.reloadList(keepingCount: true)
+        let f = try #require(m.flight)
+        #expect(f.destination == tech)
+        #expect(f.rows.map(\.id) == linear.map(\.id))
+        #expect(f.countsIncludeThem && m.arriving[tech] == 3)
+    }
+
+    @Test func externalMoveDoesNotFlyOnArchiveOrDelete() async throws {
+        let m = await loaded()
+        m.animateExternalMoves = true
+        let first = try #require(m.rows.first { !$0.readOnly })
+        await m.archive(first.id, subject: first.subject)
+        await m.reloadList(keepingCount: true)
+        #expect(m.flight == nil)
+    }
 }

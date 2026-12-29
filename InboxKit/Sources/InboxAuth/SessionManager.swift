@@ -17,6 +17,9 @@ public actor SessionManager {
     /// Use the endpoint's pinning delegate when the API or WebSocket is opened on another Mac.
     public private(set) var endpoint: AuthEndpoint?
     public private(set) var state: SignInState
+    /// Why the Mac in use last answered but wouldn't sign this device in; nil once it does, or when
+    /// it last failed for another reason. Never a removal (`unknownOrRemovedDevice`).
+    public private(set) var refusal: AuthError?
 
     private struct StoredSession: Codable {
         let url: String
@@ -264,6 +267,12 @@ public actor SessionManager {
     public func signIn(
         racing candidates: [AuthEndpoint], stagger: Duration = .milliseconds(150), within: Duration = .seconds(6)
     ) async throws -> AuthEndpoint {
+        // The Mac in use is asked for a session again and again while it won't give one: a request to it
+        // that is out ends first, or this move would be lost to it.
+        let limit = ContinuousClock.now + within
+        while refresh != nil, !busy, ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         guard !busy, refresh == nil else { throw AuthError.operationInProgress }
         guard endpoint != nil, let deviceID else { throw AuthError.notSignedIn }
         guard !candidates.isEmpty else { throw AuthError.noUsableEndpoint }
@@ -361,6 +370,7 @@ public actor SessionManager {
     private static func rank(_ error: AuthError) -> Int {
         switch error {
         case .staleList: 5
+        case .listUnavailable: 5
         case .rateLimited: 4
         case .unknownOrRemovedDevice, .keySessionRejected: 3
         case .secureStorageFailure, .secureStorageTemporarilyUnavailable: 2
@@ -398,10 +408,13 @@ public actor SessionManager {
             // A single Mac's 401 cannot prove a global revocation; preserve the key for failover
             // via a mesh view the caller already has. Discard the now-unusable bearer.
             try discardCredential(endpoint: endpoint, deviceID: deviceID)
+            refusal = nil
             setState(.failed(.unknownOrRemovedDevice))
             throw AuthError.unknownOrRemovedDevice
         } catch {
-            setState(.failed(error as? AuthError ?? .networkFailure))
+            let why = error as? AuthError ?? .networkFailure
+            refusal = why.isRefusal ? why : nil
+            setState(.failed(why))
             throw error
         }
     }
@@ -422,6 +435,7 @@ public actor SessionManager {
         self.deviceID = deviceID
         self.credential = credential
         if let credential {
+            refusal = nil
             setState(.signedIn(baseURL: endpoint.baseURL, expiresAt: credential.expiration))
         }
     }
@@ -440,6 +454,7 @@ public actor SessionManager {
         endpoint = nil
         deviceID = nil
         credential = nil
+        refusal = nil
         setState(state)
         do {
             try storageOperation { try store.write(nil) }

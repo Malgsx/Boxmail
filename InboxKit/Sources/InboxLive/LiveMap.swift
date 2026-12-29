@@ -1,5 +1,6 @@
 import Foundation
 import InboxAPI
+import InboxAuth
 import InboxUI
 
 /// The service's answers as the screens' values. Pure functions: everything they need is passed
@@ -546,10 +547,31 @@ enum LiveMap {
     static let macChanged = "Your other Mac took over while this was under way. Check whether it happened, then try again."
 
     /// Anything the client throws, as a sentence the screens show.
+    /// Why a Mac that answers won't sign this iPhone in, and what to do about it; nil for anything
+    /// else. `name` is the Mac's.
+    static func refusal(_ error: any Error, name: String?) -> String? {
+        let who = name.map { "Your \($0)" }
+        switch error {
+        case InboxError.tokenUnavailable(let inner), InboxError.transport(let inner):
+            return refusal(inner, name: name)
+        case AuthError.staleList:
+            return "\(who ?? "Your Mac") hasn't heard from your other Macs for a day, so it can't let this iPhone in. Open Inbox there to bring it up to date."
+        case AuthError.listUnavailable:
+            return "\(who ?? "Your Mac") can't check which devices are yours right now, so it can't let this iPhone in. If this lasts, open Inbox there."
+        case AuthError.rateLimited:
+            return "\(who ?? "Your Mac") is limiting sign-ins for now. This iPhone keeps trying."
+        case let auth as AuthError where auth.isRefusal:
+            return "\(who ?? "Your Mac") isn't letting this iPhone in right now. This iPhone keeps trying."
+        default:
+            return nil
+        }
+    }
+
     static func mailError(_ error: any Error, mac: String?) -> MailError {
         if let e = error as? MailError { return e }
         let who = mac ?? "Your Mac"
         if Admission.lost(error) { return MailError(pairAgain) }
+        if let why = refusal(error, name: mac) { return MailError(why) }
         switch error {
         case InboxError.fault(let f): return MailError(faultSentence(f))
         case InboxError.unavailable: return MailError("\(who) is busy. Try again in a moment.")

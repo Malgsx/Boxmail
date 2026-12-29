@@ -11,6 +11,8 @@ public enum PushPayload {
     public static let messageKey = "message"
     /// "summary" for "30 new messages", "test" for a test notification.
     public static let kindKey = "kind"
+    /// Folder name when the Mac's auto-classifier filed the message (e.g. "Technology").
+    public static let filedInKey = "filed_in"
 
     /// The categories: which actions an alert has, by what its account allows.
     public enum Category: String, CaseIterable, Sendable {

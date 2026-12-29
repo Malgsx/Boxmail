@@ -109,6 +109,10 @@ public actor LiveMailService: MailService {
     private var draftCount: Int?
     private var revision: UInt64 = 0
     private var mac: String?
+    /// The Mac's name as this iPhone last knew it, said until the Mac gives its own.
+    private var savedName: String?
+    /// Why the Mac isn't letting this iPhone in (`setRefusal`), while the stream is down.
+    private var refusal: String?
     private var macTries = 0
     private var loadingMacName = false
     private var shown: [UIConversationID: Shown] = [:]
@@ -151,12 +155,13 @@ public actor LiveMailService: MailService {
     ///   - baseURL: the endpoint's origin.
     ///   - auth: the bearer and its renewal.
     ///   - transport: the HTTP (`LiveTransport.urlSession(for:)` in the app; a stub in tests).
+    ///   - savedName: the Mac's name as last known, for while it doesn't answer.
     ///   - onAdmissionLost: called once when this device is no longer let in.
     ///   - onUnreachable: called when the Mac seems not to answer (the stream down for
     ///     `unreachableAfter`, or a request that found nothing there): the app checks, and may move
     ///     to another of the person's Macs (`rebind`). Never for a refusal (401) or a fault.
     public init(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport, options: Options = Options(),
-                commandTimeout: TimeInterval = 60,
+                commandTimeout: TimeInterval = 60, savedName: String? = nil,
                 onAdmissionLost: @escaping @Sendable () async -> Void = {},
                 onUnreachable: @escaping @Sendable () async -> Void = {}) {
         self.baseURL = baseURL
@@ -165,6 +170,7 @@ public actor LiveMailService: MailService {
         self.transport = renewing
         self.options = options
         self.commandTimeout = commandTimeout
+        self.savedName = savedName
         self.onAdmissionLost = onAdmissionLost
         self.onUnreachable = onUnreachable
         bound = InboxClient(baseURL: baseURL, transport: renewing, commandTimeout: commandTimeout) { try await auth.token() }
@@ -177,7 +183,7 @@ public actor LiveMailService: MailService {
     /// sends and arrivals are that Mac's own); the screens are told to read everything again,
     /// the open conversation too. An operation under way finishes or fails where it began, and is
     /// never sent again here: the person sees the usual error and tries again.
-    public func rebind(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport) {
+    public func rebind(baseURL: URL, auth: any LiveAuth, transport: any HTTPTransport, savedName: String? = nil) {
         era &+= 1
         let renewing = RenewingTransport(inner: transport, auth: auth)
         self.baseURL = baseURL
@@ -198,6 +204,8 @@ public actor LiveMailService: MailService {
         splitCache.removeAll()
         newMailAfter = nil
         mac = nil
+        self.savedName = savedName
+        refusal = nil
         macTries = 0
         bodyFailures.removeAll()
         attempted.removeAll()
@@ -288,6 +296,14 @@ public actor LiveMailService: MailService {
     public func macName() async -> String? {
         await loadMacName()
         return mac
+    }
+
+    /// What the screens say while the stream is down, in place of "Reconnecting…": why the Mac isn't
+    /// letting this iPhone in. Gone by itself once the stream is up.
+    func setRefusal(_ why: String?) {
+        guard refusal != why, why == nil || stream != .up else { return }
+        refusal = why
+        enqueue(.connection)
     }
 
     // MARK: Changes
@@ -427,6 +443,7 @@ public actor LiveMailService: MailService {
         case .ready:
             let was = stream
             stream = .up
+            refusal = nil
             downWatch?.cancel()
             downWatch = nil
             // The Mac sends refresh_required after every (re)connect: that reloads; this only
@@ -476,7 +493,7 @@ public actor LiveMailService: MailService {
             // Not waited on: the error is shown now; the app looks into it meanwhile.
             Task { [weak self] in await self?.unreachable() }
         }
-        return LiveMap.mailError(error, mac: mac)
+        return LiveMap.mailError(error, mac: mac ?? savedName)
     }
 
     /// Runs one operation for the screens on the Mac bound now: should the app move to another
@@ -580,7 +597,8 @@ public actor LiveMailService: MailService {
         // The first ask waits for the name (one local request); a look already out isn't waited on.
         await loadMacName()
         if lost { return ConnectionState(macName: mac, status: .notPaired) }
-        return ConnectionState(macName: mac, status: LiveMap.status(dir, stream: stream, now: options.now()))
+        if stream == .down, let refusal { return ConnectionState(macName: mac ?? savedName, status: .refused(refusal)) }
+        return ConnectionState(macName: mac ?? savedName, status: LiveMap.status(dir, stream: stream, now: options.now()))
     }
 
     public func listPage(place: Place, tab: ListTab?, after cursor: PageCursor?, limit: Int) async throws -> InboxUI.ListPage {

@@ -110,6 +110,9 @@ public final class AppSession {
     public internal(set) var standby: String?
     /// A sentence when moving to another Mac didn't work for a reason worth saying.
     public internal(set) var failoverProblem: String?
+    /// The Mac in use answers but won't let this iPhone in, and no other does (`failoverProblem` says
+    /// why); false again once it does.
+    public internal(set) var refused = false
     /// Goes up each time another Mac is in use (or the same one again after a try elsewhere):
     /// this iPhone's notifications are registered there again.
     public internal(set) var macChanges = 0
@@ -233,13 +236,19 @@ public final class AppSession {
     private func open(_ endpoint: AuthEndpoint, manager: SessionManager) {
         let auth = SessionAuth(manager: manager, endpoint: endpoint)
         let shared = transport(endpoint)
+        // Named as it was last known until it says so itself: it may not answer for a while.
+        let known = MacRosterStore(stores.roster).load()
+        let name = known?.name(of: endpoint.serverID)
         let live = LiveMailService(baseURL: endpoint.baseURL, auth: auth, transport: shared, options: options,
+                                   savedName: name,
                                    onAdmissionLost: { [weak self] in await self?.admissionLost() },
                                    onUnreachable: { [weak self] in await self?.macNotAnswering() })
         macAddress = endpoint.baseURL
-        macName = nil
+        macName = name
+        refused = false
+        failoverProblem = nil
         replace(with: live, phase: .mail, transport: shared)
-        roster = MacRosterStore(stores.roster).load()
+        roster = known
         servingMac = endpoint.serverID
         unansweredMac = nil
         updateStandby()
@@ -253,7 +262,7 @@ public final class AppSession {
             await live.start()
             let name = await live.macName()
             guard let self, self.generation == generation else { return }
-            if self.macName == nil { self.macName = name }
+            if let name, self.servingMac == endpoint.serverID { self.macName = name }
             // Then what the Mac says of the others, kept for when it stops answering.
             await self.considerReturn()
         }
@@ -277,6 +286,7 @@ public final class AppSession {
             servingMac = nil
             standby = nil
             failoverProblem = nil
+            refused = false
             roster = nil
         }
         asker = nil

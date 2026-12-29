@@ -33,7 +33,9 @@ public struct FailoverTiming: Sendable {
 ///   session) whenever the mail opens, comes to the foreground or moves, and kept in the Keychain.
 /// - When the Mac in use seems not to answer (`LiveMailService.onUnreachable`: its stream down for
 ///   a few seconds, or a request that found no Mac there; never a 401 or a fault), it is checked
-///   once more (`GET /api/info`, no credential). Still nothing: the other Macs are tried in
+///   once more (`GET /api/info`, no credential). Still nothing, or it answers but won't sign this
+///   iPhone in (`SessionManager.refusal`: its list is a day old, or it has none for now; never that
+///   the iPhone was removed): the other Macs are tried in
 ///   `MacRoster.failoverOrder`, signing in with this iPhone's key at each one's addresses, raced
 ///   150 ms apart, the last that worked first. The first to let it in is used: the mail, the event
 ///   stream, push registration, Ask and receipts all go on there (`bind`).
@@ -52,8 +54,22 @@ extension AppSession {
         guard let current = await manager.endpoint else { return }
         switching = true
         defer { switching = false }
-        if await manager.answers(at: current, within: failover.probe) { return }
-        guard isStill(live), let roster, roster.keyListed else {
+        let answers = await manager.answers(at: current, within: failover.probe)
+        // A Mac that answers is stayed on, unless it won't sign this iPhone in: it may not for a long
+        // time, and asking it alone for ever would leave a Mac that would untried.
+        let why = answers ? await manager.refusal : nil
+        if answers, why == nil { return }
+        guard isStill(live) else { return }
+        // Said once the others were tried too, and none let this iPhone in.
+        func sayWhy() async {
+            guard let why, isStill(live), await manager.refusal != nil,
+                  let sentence = LiveMap.refusal(why, name: macName) else { return }
+            failoverProblem = sentence
+            refused = true
+            await live.setRefusal(sentence)
+        }
+        guard let roster, roster.keyListed else {
+            await sayWhy()
             lastFailedSwitch = .now
             return
         }
@@ -71,6 +87,7 @@ extension AppSession {
                 guard isStill(live) else { return }
             }
         }
+        await sayWhy()
         lastFailedSwitch = .now
     }
 
@@ -178,6 +195,11 @@ extension AppSession {
               isStill(live), await manager.endpoint == endpoint,
               let next = MacRoster.taking(view, toldBy: endpoint.serverID, deviceID: device, over: roster,
                                           paired: roster?.paired ?? endpoint.serverID) else { return false }
+        // It let this iPhone in, so what was said of it is over.
+        if refused {
+            refused = false
+            failoverProblem = nil
+        }
         let before = Set(standbyMacs())
         if next != roster {
             roster = next
@@ -266,7 +288,7 @@ extension AppSession {
         let shared = transport(endpoint)
         let previous = activeTransport
         activeTransport = shared
-        await live.rebind(baseURL: endpoint.baseURL, auth: auth, transport: shared)
+        await live.rebind(baseURL: endpoint.baseURL, auth: auth, transport: shared, savedName: roster?.name(of: endpoint.serverID))
         await push?.rebind(baseURL: endpoint.baseURL, auth: auth, transport: shared)
         await (asker as? AskClient)?.rebind(baseURL: endpoint.baseURL, auth: auth, transport: shared)
         await (receipts as? ReceiptClient)?.rebind(baseURL: endpoint.baseURL, auth: auth, transport: shared)
@@ -279,6 +301,7 @@ extension AppSession {
         roster?.worked(endpoint)
         saveRoster()
         failoverProblem = nil
+        refused = false
         lastFailedSwitch = nil
         updateStandby()
         macChanges += 1
@@ -337,7 +360,7 @@ extension AppSession {
     }
 
     static func staleList(_ name: String?) -> String {
-        "\(name.map { "Your \($0)" } ?? "Your other Mac") hasn't heard from your other Macs for a day, so it can't let this iPhone in. Open Inbox there to bring it up to date."
+        LiveMap.refusal(AuthError.staleList, name: name ?? "other Mac") ?? ""
     }
 }
 /// A standby Mac's bearer for one errand: there is no renewing it (a 401 ends the errand).

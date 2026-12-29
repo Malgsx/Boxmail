@@ -10,6 +10,9 @@ public enum AuthError: String, Error, LocalizedError, Sendable {
     /// The server rejected a proof; the wire response cannot identify a spent nonce separately.
     case keySessionRejected
     case staleList
+    /// The Mac has no list of devices to look this one up in, for now or until someone sees to it.
+    /// It says nothing of this device.
+    case listUnavailable
     case rateLimited
     case signedOutEverywhere
     case notSignedIn
@@ -34,6 +37,7 @@ public enum AuthError: String, Error, LocalizedError, Sendable {
         case .unknownOrRemovedDevice: "This Mac no longer recognizes the device. Pair again."
         case .keySessionRejected: "Inbox rejected the key session. The challenge may have expired or been used."
         case .staleList: "This Mac’s device list is out of date."
+        case .listUnavailable: "This Mac can’t check its device list right now."
         case .rateLimited: "Inbox is limiting sign-in attempts. Try again later."
         case .signedOutEverywhere: "This device has been signed out on all Macs."
         case .notSignedIn: "Sign in to Inbox first."
@@ -48,6 +52,15 @@ public enum AuthError: String, Error, LocalizedError, Sendable {
         case .remoteSignOutUnconfirmed: "Signed out on this device. Sign-out on the Macs could not be confirmed."
         case .secureStorageFailure: "Inbox could not access secure storage."
         case .secureStorageTemporarilyUnavailable: "Inbox could not access secure storage right now."
+        }
+    }
+
+    /// Whether a Mac that answered won't sign this device in, though it doesn't say that the device was
+    /// removed: another of the person's Macs may.
+    public var isRefusal: Bool {
+        switch self {
+        case .staleList, .listUnavailable, .rateLimited, .keySessionRejected, .serverRejected: true
+        default: false
         }
     }
 }

@@ -434,6 +434,7 @@ private struct MacRow: View {
 
     private var status: String {
         if mac.isCurrent {
+            if session.refused { return "Can't sign in" }
             if let standby = session.standby { return "Connected (\(standby))" }
             return "Connected"
         }

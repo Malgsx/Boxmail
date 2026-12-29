@@ -25,6 +25,11 @@ public final class MailOpener {
         Task { await deliver() }
     }
 
+    /// Hint that the Mac just filed an email into `folder` so the row flies into its tab.
+    public func expectMove(folder: String) {
+        model?.expectExternalMove(hints: [folder])
+    }
+
     func attach(_ model: InboxModel) {
         self.model = model
         Task { await deliver() }

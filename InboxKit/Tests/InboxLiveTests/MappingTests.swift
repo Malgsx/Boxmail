@@ -74,7 +74,7 @@ private let signedOut = #"{"kind":"SignIn","since_ms":1795700000000,"attempts":3
     // were checked a minute ago. The foot says the minute ago, and Google's red line says why it's apart.
     let fresh: Int64 = 1_796_000_000_000
     let google = J.account("google", name: "Google", kind: "google", trouble: signedOut, synced: 1_795_700_000_000)
-    let accounts = [google, J.account("main", name: "Main", synced: fresh), J.account("jchlabs", name: "jchlabs", synced: fresh - 30_000)]
+    let accounts = [google, J.account("main", name: "Main", synced: fresh), J.account("home", name: "Home", synced: fresh - 30_000)]
     // The healthy ones' oldest check, not Google's frozen one.
     #expect(try statusOf(accounts) == .upToDate(at: Date(ms: fresh - 30_000)))
     // The same when the engine also says SignInNeeded, or the trouble is the certificate or storage.

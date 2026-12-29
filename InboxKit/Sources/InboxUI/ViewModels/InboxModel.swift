@@ -299,6 +299,9 @@ public final class InboxModel {
     /// While an Ask is with the Mac (and briefly after), its words: rows leaving then were most
     /// likely filed by the Mac, whose changes come as ordinary list updates while it works.
     @ObservationIgnored public var askHints: @MainActor () -> [String]? = { nil }
+    /// Fly rows that leave an inbox tab when a pinned folder tab's count rises (e.g. Jev
+    /// auto-classification on the Mac). Enabled by `InboxRootView`; off by default in bare model tests.
+    @ObservationIgnored public var animateExternalMoves = false
 
     /// The next reload follows a move: `destination` when it's known, else worked out from the
     /// counts or the words (`MoveInference`).
@@ -306,10 +309,17 @@ public final class InboxModel {
         expectedMove = (destination, hints, Date().addingTimeInterval(8))
     }
 
+    /// An external notification (e.g. Jev filing an email) named the folder it moved mail into.
+    public func expectExternalMove(hints: [String]) {
+        expectMove(to: nil, hints: hints)
+    }
+
     private func launchExpectedMove(old: [ListRow], new: [ListRow], oldTabs: [TabInfo], newTabs: [TabInfo]) {
         if let expected = expectedMove, expected.until <= Date() { expectedMove = nil }
         let fromAsk = expectedMove == nil ? askHints() : nil
-        guard expectedMove != nil || fromAsk != nil else { return }
+        let external = expectedMove == nil && fromAsk == nil && animateExternalMoves
+            && place.hasTabs && (tab == .important || tab == .other)
+        guard expectedMove != nil || fromAsk != nil || external else { return }
         let kept = Set(new.map(\.id))
         let gone = old.filter { !kept.contains($0.id) }
         guard !gone.isEmpty else { return }
@@ -418,11 +428,12 @@ public final class InboxModel {
         return ListRules.emptyLine(placeName: name, accounts: placeAccounts, connection: connection.status)
     }
 
-    /// The line under the band: the Mac offline, or the phone reconnecting.
+    /// The line under the band: the Mac offline, the phone reconnecting, or why it isn't let in.
     public var bandLine: String? {
         switch connection.status {
         case .offline: Words.offlineLine
         case .reconnecting: Words.reconnecting
+        case .refused(let why): why
         default: nil
         }
     }

@@ -29,6 +29,13 @@ private actor TwoMacs: AuthHTTPClient {
     var airUp = true
     /// The Air hasn't compared lists for a day (\`409 stale_list\`).
     var airStale = false
+    /// What each answers a sign-in by key with, while it answers but lets nobody in.
+    var miniRefuses: AuthHTTPResponse?
+    var airRefuses: AuthHTTPResponse?
+    func refuse(mini: AuthHTTPResponse?, air: AuthHTTPResponse? = nil) {
+        miniRefuses = mini
+        airRefuses = air
+    }
     /// The mini's list says the Air was removed.
     var airRemoved = false
     private(set) var device = ""
@@ -97,6 +104,7 @@ private actor TwoMacs: AuthHTTPClient {
             device = try DeviceIdentity.id(for: point)
             return session(device, token: "claimed")
         case ("POST", "/auth/key/challenge"):
+            if let no = mac.id == airID.id ? airRefuses : miniRefuses { return no }
             if mac.id == airID.id, airStale {
                 return AuthHTTPResponse(status: 409, body: Data(#"{"error":"stale_list"}"#.utf8))
             }
@@ -740,4 +748,89 @@ private struct Registration: Decodable {
     #expect(await session.refreshRoster())
     #expect(session.roster?.directRoutes?[airID.id] == nil)
     #expect(await !session.selectMac(airID.id, address: "vpn.example:49741"))
+}
+
+// MARK: A Mac that answers but lets nobody in
+
+private func refusal(_ status: Int, _ word: String) -> AuthHTTPResponse {
+    AuthHTTPResponse(status: status, body: Data(#"{"error":"\#(word)"}"#.utf8))
+}
+private let noMachine = refusal(503, "no_machine")
+private let staleList = refusal(409, "stale_list")
+
+/// The mini takes only a session made from here on: the one this iPhone has is over.
+private func miniEndsTheSession(_ r: Rig) {
+    r.mini.answer { name, command, bearer in bearer == "mini.session" ? standard(name, command) : .status(401) }
+    r.mini.streamStatus = { _, bearer in bearer == "mini.session" ? 200 : 401 }
+    r.mini.drop()
+}
+
+@MainActor
+@Test(arguments: [(503, "no_machine"), (409, "stale_list"), (409, "unreadable"), (503, ""), (429, "")])
+func aMacThatAnswersButWontSignInIsLeftForOneThatDoes(status: Int, word: String) async throws {
+    let r = try await rig()
+    await r.auth.refuse(mini: refusal(status, word))
+    miniEndsTheSession(r)
+    #expect(await eventuallyOnMain(1_000) { r.session.servingMac == airID.id })
+    #expect(r.session.phase == .mail && !r.session.refused && r.session.failoverProblem == nil)
+    let live = try unwrap(r.session.service as? LiveMailService)
+    _ = try await live.directory()
+    #expect(r.air.sent.contains { $0.name == "Directory" && $0.bearer == "air.session" })
+    #expect(await eventuallyOnMain {
+        let c = await live.connection()
+        if case .refused = c.status { return false }
+        return c.status != .reconnecting && c.macName == "MacBook Air"
+    })
+}
+
+@MainActor
+@Test func whenNoMacLetsThisIPhoneInItSaysWhyKeepsThePairingAndCarriesOnByItself() async throws {
+    let r = try await rig()
+    let key = try unwrap(r.stores.keys.publicKey())
+    let live = try unwrap(r.session.service as? LiveMailService)
+    // What happened on December 26: the mini couldn't read its list, and the Air hadn't heard from the
+    // mini for a day. Here the Mac in use is the one with the old list.
+    await r.auth.refuse(mini: staleList, air: noMachine)
+    miniEndsTheSession(r)
+    let why = "Your Mac mini hasn't heard from your other Macs for a day, so it can't let this iPhone in. Open Inbox there to bring it up to date."
+    #expect(await eventuallyOnMain(1_000) { await live.connection().status == .refused(why) })
+    #expect(r.session.failoverProblem == why && r.session.refused)
+    #expect(await live.connection().macName == "Mac mini")
+    do {
+        _ = try await live.directory()
+        Issue.record("the mail was read")
+    } catch let error as MailError {
+        #expect(error.message == why)
+    }
+    // For as long as it lasts: still paired, with the key and the session record it had.
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(r.session.phase == .mail && r.session.servingMac == miniID.id && r.session.notice == nil)
+    #expect(try r.stores.keys.publicKey() == key && r.session.hasSavedSession)
+    #expect(await r.auth.asked("air.example").contains("POST air.example/auth/key/challenge"))
+
+    // The mini hears from the others again: the mail goes on, and nothing is said any more.
+    await r.auth.refuse(mini: nil, air: noMachine)
+    #expect(await eventuallyOnMain(1_000) {
+        if case .refused = await live.connection().status { return false }
+        return await live.connection().status != .reconnecting
+    })
+    await r.session.refreshRoster()
+    #expect(r.session.failoverProblem == nil && !r.session.refused)
+    #expect(r.session.servingMac == miniID.id)
+}
+
+@MainActor
+@Test func aLaunchWhileTheMacsDontAnswerStillKnowsTheMacsName() async throws {
+    let r = try await rig()
+    await miniGoesAway(r)
+    await r.auth.set(airUp: false)
+    let mini = r.mini
+    let relaunch = AppSession(
+        stores: r.stores, deviceName: "Test iPhone", authHTTP: r.auth, transport: { _ in mini },
+        options: .init(coalesce: .zero, reconnect: ReconnectPolicy(initialDelay: 0.01, maxDelay: 0.02, idleTimeout: 5)),
+        askHistory: .inMemory(), drawerOrder: DrawerOrder(defaults: UserDefaults(suiteName: "failover-\(UUID().uuidString)")!))
+    await relaunch.restore()
+    #expect(relaunch.phase == .mail && relaunch.macName == "Mac mini")
+    let live = try unwrap(relaunch.service as? LiveMailService)
+    #expect(await eventuallyOnMain { await live.connection() == ConnectionState(macName: "Mac mini", status: .reconnecting) })
 }

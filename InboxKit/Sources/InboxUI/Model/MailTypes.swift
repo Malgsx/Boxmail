@@ -497,6 +497,9 @@ public struct ConnectionState: Sendable, Hashable {
         case connecting
         /// The phone lost the Mac: "Reconnecting…"
         case reconnecting
+        /// The Mac answers but won't let this iPhone in, and none of the others does: why, and what to
+        /// do, in a sentence.
+        case refused(String)
         case upToDate(at: Date)
         case syncing
         /// Every account is stopped until the person acts (each has its red line): "Not syncing".

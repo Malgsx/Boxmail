@@ -358,8 +358,15 @@ final class NotificationCoordinator: NSObject {
 extension NotificationCoordinator: UNUserNotificationCenterDelegate {
     /// While the app is open: a banner only when the conversation isn't on screen already.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let target = PushPayload.Target(userInfo: notification.request.content.userInfo)
-        let showing = await MainActor.run { target.map { self.opener.isShowing(PushLink.conversationID($0)) } ?? false }
+        let info = notification.request.content.userInfo
+        let target = PushPayload.Target(userInfo: info)
+        let filedIn = info[PushPayload.filedInKey] as? String
+        let showing = await MainActor.run {
+            if let folder = filedIn, !folder.isEmpty {
+                self.opener.expectMove(folder: folder)
+            }
+            return target.map { self.opener.isShowing(PushLink.conversationID($0)) } ?? false
+        }
         return showing ? [] : [.banner, .list, .sound, .badge]
     }
 

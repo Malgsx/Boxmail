@@ -221,9 +221,12 @@ struct AuthService: Sendable {
 
     private func fault(_ response: AuthHTTPResponse) -> AuthError {
         if response.status == 429 { return .rateLimited }
-        if response.status == 409,
-           (try? JSONDecoder().decode(ErrorBody.self, from: response.body).error) == "stale_list" {
-            return .staleList
+        let word = try? JSONDecoder().decode(ErrorBody.self, from: response.body).error
+        if response.status == 409, word == "stale_list" { return .staleList }
+        // Upstream's words for a Mac without its list (inbox-server mesh/mod.rs, Off::word).
+        if [409, 503].contains(response.status), let word,
+           ["no_machine", "unreadable", "other_computer", "copied", "unsupported"].contains(word) {
+            return .listUnavailable
         }
         return .serverRejected
     }
