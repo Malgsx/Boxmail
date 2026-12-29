@@ -4,6 +4,14 @@ import Foundation
 /// delete, undo, drafts, send with its hold), so the screens are live in previews and in an app
 /// built without a Mac.
 public actor DemoMailService: MailService {
+    private var signatures: [AccountID: RichSignature] = [:]
+
+    public func signature(for account: AccountID) async throws -> RichSignature? { signatures[account] }
+
+    public func saveSignature(_ signature: RichSignature?, for account: AccountID) async throws {
+        signatures[account] = signature?.isEmpty == false ? signature : nil
+    }
+
     /// The states the screens need to show.
     public enum Scenario: Sendable, Hashable {
         case standard

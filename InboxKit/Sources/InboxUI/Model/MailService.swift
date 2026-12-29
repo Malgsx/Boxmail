@@ -4,6 +4,8 @@ import Foundation
 /// integration step adapts the real protocol client to it. All methods are async and may throw
 /// `MailError`, whose message is shown as written.
 public protocol MailService: Sendable {
+    func signature(for account: AccountID) async throws -> RichSignature?
+    func saveSignature(_ signature: RichSignature?, for account: AccountID) async throws
     /// Read with nil, or change IMAP subfolder creation for this Mac.
     func nestedFolders(enabled: Bool?) async throws -> Bool
     /// Places with counts and the accounts with their labels and states.
@@ -64,6 +66,10 @@ public protocol MailService: Sendable {
 }
 
 public extension MailService {
+    func signature(for account: AccountID) async throws -> RichSignature? { Signature.rich(for: account) }
+    func saveSignature(_ signature: RichSignature?, for account: AccountID) async throws {
+        throw MailError("Signatures can't be saved here.")
+    }
     func people(matching query: String, account: AccountID?, limit: Int) async throws -> [PersonSuggestion] { [] }
     func locate(message: MessageID, account: AccountID, notIn dead: ConversationID) async throws -> ConversationID? { nil }
 

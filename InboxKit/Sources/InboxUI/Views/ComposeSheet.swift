@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
@@ -152,14 +153,19 @@ struct ComposeSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // What the person writes, first, with the cursor; the quote is under it, apart.
-                TextEditor(text: $model.body)
+                TextEditor(text: $model.editableBody)
                     .inboxFont(.body)
                     .scrollContentBackground(.hidden)
                     .scrollDisabled(true)
-                    .frame(minHeight: 120)
+                    .frame(minHeight: model.visualSignature == nil ? 120 : 92)
                     .focused($focus, equals: .body)
                     .accessibilityLabel("Message")
                     .accessibilityIdentifier("compose-body")
+                if let sig = model.visualSignature {
+                    ComposeSignatureView(signature: sig) {
+                        model.removeSignatureForThisDraft()
+                    }
+                }
                 if !model.draft.attachments.isEmpty { files }
                 if model.draft.quoted != nil {
                     Button {
@@ -195,6 +201,7 @@ struct ComposeSheet: View {
             .padding(.vertical, 8)
         }
         .scrollDismissesKeyboard(.interactively)
+        .task(id: model.draft.accountID) { await model.refreshRichSignature() }
     }
 
     /// The files on the draft: a hairline-edged row each, its size, and a way to take it off.
@@ -441,5 +448,115 @@ struct AddressField: View {
             .textInputAutocapitalization(.never)
             .keyboardType(.emailAddress)
             #endif
+    }
+}
+
+/// Visual preview of the account's rich signature (logo + formatted text + clickable links) inside
+/// the composer, matching what Crypt sends as the HTML alternative.
+public struct ComposeSignatureView: View {
+    public let signature: RichSignature
+    public var onRemove: (() -> Void)?
+    @Environment(\.palette) private var palette
+
+    public init(signature: RichSignature, onRemove: (() -> Void)? = nil) {
+        self.signature = signature
+        self.onRemove = onRemove
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            content
+            Spacer(minLength: 4)
+            if let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.faint)
+                        .frame(width: 24, height: 24)
+                        .background(palette.fill, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove signature from this message")
+                .accessibilityIdentifier("compose-signature-remove")
+            }
+        }
+        .padding(.top, 8)
+        .padding(.horizontal, 4)
+        .accessibilityIdentifier("compose-rich-signature")
+    }
+
+    @ViewBuilder private var content: some View {
+        switch signature.placement {
+        case .leading:
+            HStack(alignment: .center, spacing: 12) {
+                logoView
+                textBlock
+            }
+        case .above:
+            VStack(alignment: .leading, spacing: 8) {
+                logoView
+                textBlock
+            }
+        case .below:
+            VStack(alignment: .leading, spacing: 8) {
+                textBlock
+                logoView
+            }
+        }
+    }
+
+    @ViewBuilder private var logoView: some View {
+        if let img = signature.image, let cg = Self.decodeImage(img.data) {
+            let maxW: CGFloat = signature.placement == .leading ? 120 : 180
+            let w = min(CGFloat(max(1, img.width)), maxW)
+            let h = w * CGFloat(max(1, img.height)) / CGFloat(max(1, img.width))
+            Image(decorative: cg, scale: 2.0)
+                .resizable()
+                .scaledToFit()
+                .frame(width: w, height: h)
+                .fixedSize()
+                .accessibilityLabel(img.alt.isEmpty ? "Signature logo" : img.alt)
+        }
+    }
+
+    private var textBlock: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            let trimmed = signature.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                Text(ThreadStyle.display(trimmed))
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.ink)
+                    .tint(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let validLinks = signature.links.compactMap { l -> (String, URL)? in
+                guard let normalized = l.normalizedURL, let url = URL(string: normalized) else { return nil }
+                let title = l.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (title.isEmpty ? normalized : title, url)
+            }
+            if !validLinks.isEmpty {
+                Text(Self.linksString(validLinks))
+                    .font(.system(size: 14))
+                    .tint(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private static func linksString(_ links: [(String, URL)]) -> AttributedString {
+        var out = AttributedString()
+        for (idx, item) in links.enumerated() {
+            if idx > 0 { out += AttributedString(" · ") }
+            var piece = AttributedString(item.0)
+            piece.link = item.1
+            piece.underlineStyle = .single
+            out += piece
+        }
+        return out
+    }
+
+    private static func decodeImage(_ data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
     }
 }

@@ -203,7 +203,7 @@ struct SettingsSheet: View {
                     Section {
                         ForEach(signers) { account in
                             NavigationLink(account.address.isEmpty ? account.name : account.address) {
-                                SignatureEditor(account: account)
+                                SignatureEditor(account: account, service: session.service)
                             }
                             .accessibilityIdentifier("signature-\(account.id.rawValue)")
                         }
@@ -486,31 +486,6 @@ private struct AcknowledgementsView: View {
             }
         }
         .navigationTitle("Acknowledgements")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// One account's signature: plain lines, kept on this iPhone.
-struct SignatureEditor: View {
-    let account: Account
-    private let text: AppStorage<String>
-
-    init(account: Account) {
-        self.account = account
-        text = AppStorage(wrappedValue: "", Signature.key(account.id))
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                TextEditor(text: text.projectedValue)
-                    .frame(minHeight: 160)
-                    .accessibilityIdentifier("signature-text")
-            } footer: {
-                Text("Leave it empty for no signature.")
-            }
-        }
-        .navigationTitle(account.address.isEmpty ? account.name : account.address)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

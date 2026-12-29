@@ -48,6 +48,9 @@ public final class ComposeModel: Identifiable {
     public var showsQuoted = true
     /// The Mac can ask the recipient's mail app for a read receipt: the option shows.
     public private(set) var canAskReceipt = false
+    /// Rich signature (logo / hyperlinks) for this draft's sending account, shown visually below
+    /// the typed text while keeping `draft.body` plain text in sync for Crypt's send-time swap.
+    public var richSignature: RichSignature?
     @ObservationIgnored let service: any MailService
     @ObservationIgnored weak var parent: InboxModel?
     public static let maxSuggestions = 5
@@ -81,6 +84,7 @@ public final class ComposeModel: Identifiable {
         self.saveDelay = saveDelay
         self.suggestionDelay = suggestionDelay
         self.suggestionSleep = suggestionSleep
+        self.richSignature = Signature.rich(for: draft.accountID)
         showTyped()
     }
 
@@ -368,6 +372,59 @@ public final class ComposeModel: Identifiable {
         set { edit { $0.body = newValue } }
     }
 
+    /// Rich signature rendered visually under the editor when this draft ends with its plain text.
+    public var visualSignature: RichSignature? {
+        guard let sig = richSignature, !sig.isEmpty,
+              sig.image != nil || !sig.links.isEmpty || sig.text.contains("](")
+        else { return nil }
+        let plain = SignatureBuilder.plainText(for: sig)
+        guard !plain.isEmpty, draft.body.hasSuffix(plain) else { return nil }
+        return sig
+    }
+
+    /// Message words above the visual rich signature (keeps `draft.body` ending with the exact
+    /// plain-text signature Crypt expects to swap for HTML at send time).
+    public var editableBody: String {
+        get {
+            guard let sig = visualSignature else { return draft.body }
+            let plain = SignatureBuilder.plainText(for: sig)
+            var kept = String(draft.body.dropLast(plain.count))
+            if kept.hasSuffix("\n\n") { kept.removeLast(2) }
+            else if kept.hasSuffix("\n") { kept.removeLast() }
+            return kept
+        }
+        set {
+            guard let sig = visualSignature else {
+                body = newValue
+                return
+            }
+            let plain = SignatureBuilder.plainText(for: sig)
+            body = newValue.isEmpty ? "\n\n" + plain : newValue + "\n\n" + plain
+        }
+    }
+
+    /// Removes the rich signature from this draft alone (does not change the saved setting).
+    public func removeSignatureForThisDraft() {
+        guard let sig = visualSignature else { return }
+        let plain = SignatureBuilder.plainText(for: sig)
+        var kept = String(draft.body.dropLast(plain.count))
+        while kept.hasSuffix("\n") { kept.removeLast() }
+        richSignature = nil
+        body = kept
+    }
+
+    /// Refreshes the rich signature from the Mac for the current sending account.
+    public func refreshRichSignature() async {
+        let account = draft.accountID
+        if let remote = try? await service.signature(for: account), !remote.isEmpty {
+            guard draft.accountID == account else { return }
+            let plain = SignatureBuilder.plainText(for: remote)
+            if !plain.isEmpty, draft.body.hasSuffix(plain) {
+                richSignature = remote
+            }
+        }
+    }
+
     /// The quoted original under the message (editable, as upstream's composer lets it be).
     /// Emptied, there is none.
     public var quoted: String {
@@ -474,6 +531,7 @@ public final class ComposeModel: Identifiable {
     /// The same words on another account's draft; kept as the person types from here on.
     func replaceDraft(with fresh: Draft) {
         draft = fresh
+        richSignature = Signature.rich(for: fresh.accountID)
         showTyped()
         error = nil
         hasSaved = false

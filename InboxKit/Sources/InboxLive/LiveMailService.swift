@@ -1084,6 +1084,48 @@ public actor LiveMailService: MailService {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    public func signature(for account: InboxUI.AccountID) async throws -> RichSignature? {
+        try await guarded {
+            let answer = try await client.send(.getSignature(account: account.rawValue))
+            guard Self.startedOn == era else { throw MailError(LiveMap.macChanged) }
+            guard case .signature(let wire) = answer else {
+                throw InboxError.unexpectedAnswer(expected: "Signature", got: answer.name)
+            }
+            guard let wire else {
+                if let legacy = Signature.legacy(for: account) { return legacy }
+                Signature.store(nil, for: account)
+                return nil
+            }
+            let image = wire.image.flatMap { value -> SignatureImage? in
+                guard let data = Data(base64Encoded: value.data) else { return nil }
+                let image = SignatureImage(mime: value.mime, data: data, width: 140, height: 140)
+                return image.isValid ? image : nil
+            }
+            // A different device may have changed only the logo or markup.
+            if let cached = Signature.rich(for: account), SignatureBuilder.plainText(for: cached) == wire.text,
+               SignatureBuilder.html(for: cached) == wire.html, cached.image?.data == image?.data,
+               cached.image?.mime == image?.mime { return cached }
+            let signature = SignatureBuilder.parse(text: wire.text, html: wire.html, image: image)
+            Signature.store(signature, for: account)
+            return signature
+        }
+    }
+
+    public func saveSignature(_ signature: RichSignature?, for account: InboxUI.AccountID) async throws {
+        try await guarded {
+            let value = signature?.isEmpty == false ? signature : nil
+            if let image = value?.image, !image.isValid { throw MailError("Choose a PNG, JPEG or GIF up to 256 KB.") }
+            let image = value?.image.map { SignatureImageWire(mime: $0.mime, data: $0.data.base64EncodedString()) }
+            let answer = try await client.send(.setSignature(account: account.rawValue,
+                text: value.map(SignatureBuilder.plainText) ?? "", html: value.map(SignatureBuilder.html) ?? "", image: image))
+            guard Self.startedOn == era else { throw MailError(LiveMap.macChanged) }
+            guard case .configured = answer else {
+                throw InboxError.unexpectedAnswer(expected: "Configured", got: answer.name)
+            }
+            Signature.store(value, for: account)
+        }
+    }
+
     public func nestedFolders(enabled: Bool?) async throws -> Bool {
         try await guarded {
             guard case .nestedFolders(let on) = try await client.send(.nestedFolders(enabled: enabled)) else {

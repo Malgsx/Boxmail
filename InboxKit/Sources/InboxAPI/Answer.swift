@@ -21,6 +21,7 @@ public enum Answer: Sendable, Hashable, Decodable {
     case noChange
     case undone
     case configured
+    case signature(SignatureWire?)
     case removed
     case nestedFolders(Bool)
     case count(Int)
@@ -52,6 +53,7 @@ public enum Answer: Sendable, Hashable, Decodable {
         case "Reader": self = .reader(try v.value())
         case "ReaderWithBodies": self = .readerWithBodies(try v.value())
         case "Opened": self = .opened(try v.value())
+        case "Signature": self = .signature(try v.value(SignatureWire?.self))
         case "RichBody": self = .richBody(try v.value(HtmlBody?.self))
         case "Body":
             if let s = try v.value(String?.self) {
@@ -100,6 +102,7 @@ public enum Answer: Sendable, Hashable, Decodable {
         case .label: return "Label"
         case .noChange: return "NoChange"
         case .undone: return "Undone"
+        case .signature: return "Signature"
         case .configured: return "Configured"
         case .removed: return "Removed"
         case .nestedFolders: return "NestedFolders"

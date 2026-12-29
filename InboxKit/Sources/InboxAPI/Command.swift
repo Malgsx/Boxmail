@@ -30,6 +30,9 @@ public enum Command: Sendable, Hashable, Encodable {
     /// The account's display name. Answers `Configured`.
     case renameAccount(AccountID, name: String)
 
+    case getSignature(account: String)
+    case setSignature(account: String, text: String, html: String, image: SignatureImageWire?)
+
     // Labels and folders
     case nestedFolders(enabled: Bool?)
     /// Gmail or IMAP: "A/B" nests B under A. A name in use
@@ -106,6 +109,8 @@ public enum Command: Sendable, Hashable, Encodable {
         case .people: return "People"
         case .checkNow: return "CheckNow"
         case .renameAccount: return "RenameAccount"
+        case .getSignature: return "GetSignature"
+        case .setSignature: return "SetSignature"
         case .nestedFolders: return "NestedFolders"
         case .createLabel: return "CreateLabel"
         case .renameLabel: return "RenameLabel"
@@ -176,6 +181,14 @@ public enum Command: Sendable, Hashable, Encodable {
             try encoder.encodeVariant(n, account)
         case .renameAccount(let account, let name):
             try encoder.encodeVariant(n) { f in try f.put(account, "account"); try f.put(name, "name") }
+        case .getSignature(let account):
+            try encoder.encodeVariant(n) { f in try f.put(account, "account") }
+        case .setSignature(let account, let text, let html, let image):
+            try encoder.encodeVariant(n) { f in
+                try f.put(account, "account"); try f.put(text, "text"); try f.put(html, "html")
+                // size is returned by GetSignature only.
+                try f.put(image.map { SignatureImageWire(mime: $0.mime, data: $0.data) }, "image")
+            }
         case .nestedFolders(let enabled):
             try encoder.encodeVariant(n) { f in try f.putIfPresent(enabled, "enabled") }
         case .createLabel(let account, let name):
