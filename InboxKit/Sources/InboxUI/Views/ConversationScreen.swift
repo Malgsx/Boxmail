@@ -40,9 +40,7 @@ struct ConversationScreen: View {
                 if let c = model.conversation {
                     if asThread && inbox.canSend(from: c.accountID) {
                         ThreadReplyBar(placeholder: Words.replyTo(c.replyTarget?.displayName ?? ""),
-                                       send: { await inbox.quickReply(to: c.id, text: $0) },
-                                       openComposer: { Task { await inbox.reply(to: c.id) } },
-                                       forward: { Task { await inbox.forward(c.id) } })
+                                       send: { await inbox.quickReply(to: c.id, text: $0) })
                     } else {
                         replyBar(c)
                     }
@@ -227,6 +225,7 @@ struct ConversationScreen: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+            .scrollDismissesKeyboard(.interactively)
             .animation(Motion.rows(reduceMotion), value: c.messages.map(\.id))
             .animation(Motion.rows(reduceMotion), value: model.outgoing)
             .animation(Motion.fade(reduceMotion), value: c.messages.last?.body)

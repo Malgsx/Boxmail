@@ -472,4 +472,21 @@ import Testing
         #expect(c.wordsTapped(URL(string: "https://shop.example/item/1")!, words: nil))
         #expect(c.pendingLink == nil)
     }
+
+    @Test func fullViewStripsQuoteArrowsForSmoothReading() {
+        let reply = """
+        What's up.
+
+        On Tue, 29 Dec 2026 18:41:58 -0500, Alex <alex@example.com> wrote:
+        > Yellow
+        >
+        > --
+        > Alex Vale
+        """
+        let full = ThreadStyle.full(reply)
+        #expect(!full.contains("\n>"))
+        #expect(full.contains("What's up."))
+        #expect(full.contains("Yellow"))
+        #expect(full.contains("Alex Vale"))
+    }
 }

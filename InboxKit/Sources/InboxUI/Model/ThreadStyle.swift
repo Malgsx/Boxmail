@@ -266,7 +266,9 @@ public enum ThreadStyle {
     /// as a bubble's are.
     public static func full(_ text: String) -> String {
         if let kept = fulls.object(forKey: text as NSString) { return kept as String }
-        let made = tidy(text, references: nil, table: false)
+        // Remove raw email quote arrows ("> ", ">> ") so expanded replies read smoothly.
+        let unquoted = MailMarkup.sub(text.replacingOccurrences(of: "\r\n", with: "\n"), #"(?m)^[ \t]*(?:>[ \t]*)+"#, "")
+        let made = tidy(unquoted, references: nil, table: false)
         fulls.setObject(made as NSString, forKey: text as NSString)
         return made
     }
