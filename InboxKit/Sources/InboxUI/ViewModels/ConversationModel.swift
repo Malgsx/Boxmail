@@ -376,6 +376,16 @@ public final class ConversationModel {
         return false
     }
 
+    /// A link in a message's words tapped. One that shows its address goes as a card's does;
+    /// one whose words hide where it goes ("Sign in") asks first, as links in formatted mail do.
+    /// True when it may open now.
+    public func wordsTapped(_ url: URL, words: String?) -> Bool {
+        guard let words, !words.isEmpty else { return cardTapped(url) }
+        let check = MailLink(url: url, words: words)
+        if check.opens == .browser { pendingLink = check }
+        return false
+    }
+
     func handOffLink(_ request: LinkHandoffRequest, using send: @MainActor (LinkHandoffRequest) async -> String?) async {
         guard LinkPreviews.opensDirectly(request.url) else { return }
         let failure = await send(request)

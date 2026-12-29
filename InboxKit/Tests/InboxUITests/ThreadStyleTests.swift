@@ -88,13 +88,14 @@ import Testing
         // A table signature turned to text, and a closing contact block.
         ("Hiiiiii\n\n[photo]|**Jordan Example **\n|Business Analyst\n\n[1]: tel:555-010-0199", "Hiiiiii"),
         ("See you then.\n\nBest,\nJordan Example\nCo-Founder\n555-010-0199", "See you then."),
-        // Look-alikes that stay whole.
-        ("Notes\n=====\nShip on Friday", "Notes\n=====\nShip on Friday"),
+        // Look-alikes that stay whole (a divider of four or more is taken out of the bubble's
+        // words; "---" and "***" stay).
+        ("Notes\n=====\nShip on Friday", "Notes\n\nShip on Friday"),
         ("Plan\n\n---\nWe will ship the new build on Friday after the review is done.", "Plan\n\n---\nWe will ship the new build on Friday after the review is done."),
         ("Part one.\n\n***\nPart two starts here.", "Part one.\n\n***\nPart two starts here."),
         // The rule doesn't take these; the older checks do, as they did before the rule (pipe
         // rows at the end read as table leftovers, an Outlook header as a contact block).
-        ("Totals\n\n-------\n| A | 1 |\n| B | 2 |", "Totals\n\n-------"),
+        ("Totals\n\n-------\n| A | 1 |\n| B | 2 |", "Totals"),
         ("Below.\n\n________________________________\nFrom: Ana <ana@x.example>\nSent: Tuesday\nSubject: Lunch", "Below."),
         ("A -- B\nstill here", "A -- B\nstill here"),
         ("FYI\n\n---------- Forwarded message ---------\nFrom: x", "FYI"),
@@ -157,12 +158,16 @@ import Testing
         #expect(ThreadStyle.own("  Hello  \n") == "Hello")
     }
 
-    @Test func longOrMissingTextIsNotABubble() {
+    /// A long message is a bubble too (it used to show in full on a card): its bubble shows
+    /// its start. Text that isn't here yet isn't a text bubble (it shows bars in one).
+    @Test func longTextIsABubbleCutShortAndMissingTextIsNot() {
         func message(_ body: MessageBody) -> Message {
             Message(id: "m", fromName: "Ana", fromAddress: "ana@x.example", toLine: "to me", date: Date(), preview: "", body: body)
         }
         #expect(ThreadStyle.isBubble(message(.text("Hi"))))
-        #expect(!ThreadStyle.isBubble(message(.text(String(repeating: "word ", count: 400)))))
+        #expect(!ThreadStyle.isLong(message(.text("Hi"))))
+        #expect(ThreadStyle.isBubble(message(.text(String(repeating: "word ", count: 400)))))
+        #expect(ThreadStyle.isLong(message(.text(String(repeating: "word ", count: 400)))))
         #expect(!ThreadStyle.isBubble(message(.loading(expectedLines: nil))))
     }
 }

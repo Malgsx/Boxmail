@@ -13,8 +13,10 @@ struct ConversationScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(MessageOrder.key) private var newestFirst = MessageOrder.defaultValue
     @AppStorage(ThreadStyle.key) private var asThread = ThreadStyle.defaultValue
-    /// Messages the person asked to see in full while reading as a thread.
+    /// Messages expanded in place ("Show full message") while staying in chat-bubble format.
     @State private var inFull: Set<MessageID> = []
+    /// Messages explicitly opened in original HTML formatting from the context menu.
+    @State private var inOriginalHTML: Set<MessageID> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -125,28 +127,56 @@ struct ConversationScreen: View {
         .frame(minHeight: 48)
     }
 
-    /// The conversation as a thread: oldest at the top, open at the newest, each message a
-    /// bubble; one that's long, formatted only, or asked for in full shows whole on a card.
+    /// The conversation as a thread: oldest at the top, open at the newest, every message a
+    /// bubble (a long one its start, one still coming its bars). Only a message the person asked
+    /// for in full ("···", "Show full message") shows whole on a card, with "Show less" under it.
     private func thread(_ c: Conversation) -> some View {
-        ScrollViewReader { proxy in
+        let places = ThreadStyle.places(c.messages)
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     Text(c.subject)
                         .inboxFont(.subject, weight: 650)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     meta(c)
+                        .padding(.top, 2)
                     ForEach(Array(c.messages.enumerated()), id: \.element.id) { index, message in
+                        let originalHTML = inOriginalHTML.contains(message.id)
                         VStack(alignment: .leading, spacing: 0) {
-                            if ThreadStyle.isBubble(message) && !inFull.contains(message.id) {
+                            if originalHTML {
+                                OpenMessageView(message: message, model: model, clock: inbox.clock,
+                                                canFold: true,
+                                                fold: { fold(message.id) },
+                                                retry: { Task { await model.retry(message.id) } })
+                                    .padding(14)
+                                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+                                Button { fold(message.id) } label: {
+                                    Label(ThreadStyle.showLess, systemImage: "chevron.up")
+                                        .inboxFont(.meta, weight: 500)
+                                        .foregroundStyle(palette.faint)
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 28)
+                                        .background(palette.fill, in: Capsule())
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("bubble-show-less")
+                            } else {
                                 ThreadBubble(message: message, clock: inbox.clock,
-                                             showsName: index == 0 || c.messages[index - 1].fromAddress != message.fromAddress,
-                                             showFull: { inFull.insert(message.id) },
-                                             openLink: { url in
+                                             showsName: places[index].showsName,
+                                             showsTime: places[index].endsGroup,
+                                             expanded: inFull.contains(message.id),
+                                             showFull: { withAnimation(Motion.rows(reduceMotion)) { _ = inFull.insert(message.id) } },
+                                             showLess: { fold(message.id) },
+                                             showOriginalHTML: message.html != nil ? { withAnimation(Motion.rows(reduceMotion)) { _ = inOriginalHTML.insert(message.id) } } : nil,
+                                             openLink: { url, words in
                                                  switch url.scheme?.lowercased() {
                                                  case "mailto": Task { await inbox.newMessage(mailto: url) }
                                                  case "tel": openURL(url)
-                                                 default: if model.cardTapped(url) { openURL(url) }
+                                                 default: if model.wordsTapped(url, words: words) { openURL(url) }
                                                  }
                                              },
                                              subject: c.subject,
@@ -155,19 +185,13 @@ struct ConversationScreen: View {
                                                      await model.handOffLink(request, using: send)
                                                  }
                                                  return action
-                                             })
-                            } else {
-                                OpenMessageView(message: message, model: model, clock: inbox.clock,
-                                                canFold: inFull.contains(message.id),
-                                                fold: { inFull.remove(message.id) },
-                                                retry: { Task { await model.retry(message.id) } })
-                                    .padding(14)
-                                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+                                             },
+                                             retry: { Task { await model.retry(message.id) } })
                             }
-                            receiptLine(message, trailing: ThreadStyle.isBubble(message) && !inFull.contains(message.id))
+                            receiptLine(message, trailing: !originalHTML)
                         }
-                        .padding(.top, index == 0 ? 10 : 0)
+                        // Bubbles of one group sit close; a new sender (or a pause) gets room.
+                        .padding(.top, index == 0 ? 20 : (places[index].startsGroup ? 14 : 3))
                         .id(message.id)
                         // A message that arrives while the thread is open rises into place.
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
@@ -183,28 +207,54 @@ struct ConversationScreen: View {
                                 .padding(.horizontal, 12)
                                 .accessibilityIdentifier("outgoing-state")
                         }
+                        .padding(.top, 10)
                         .id(o.id)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("outgoing-bubble")
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    Color.clear.frame(height: 16).id("thread-end")
+                    Color.clear.frame(height: 26).id("thread-end")
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, 10)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            // What scrolls under the band fades out rather than being cut through its letters.
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [palette.page, palette.page.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 10)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .animation(Motion.rows(reduceMotion), value: c.messages.map(\.id))
             .animation(Motion.rows(reduceMotion), value: model.outgoing)
+            .animation(Motion.fade(reduceMotion), value: c.messages.last?.body)
             .onChange(of: model.outgoing.count) { _, _ in
                 withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("thread-end", anchor: .bottom) }
             }
-            .onAppear { proxy.scrollTo("thread-end", anchor: .bottom) }
+            .onAppear {
+                // One message opens at its subject; a longer thread at its newest message, from
+                // that message's start when it's taller than the screen.
+                guard c.messages.count > 1 || !model.outgoing.isEmpty, let last = c.messages.last else { return }
+                if model.outgoing.isEmpty { proxy.scrollTo(last.id, anchor: .top) } else { proxy.scrollTo("thread-end", anchor: .bottom) }
+            }
             .onChange(of: c.messages.count) { _, _ in
                 // The thread follows the new message down, at the pace it comes in.
                 withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("thread-end", anchor: .bottom) }
             }
+            .onChange(of: c.messages.last?.body) { old, _ in
+                // The newest message's words arrived in its bubble: the thread stays at its end.
+                guard case .loading = old, c.messages.count > 1 else { return }
+                withAnimation(Motion.place(reduceMotion)) { proxy.scrollTo("thread-end", anchor: .bottom) }
+            }
+        }
+    }
+
+    private func fold(_ message: MessageID) {
+        withAnimation(Motion.rows(reduceMotion)) {
+            _ = inFull.remove(message)
+            _ = inOriginalHTML.remove(message)
         }
     }
 
@@ -471,11 +521,24 @@ struct OpenMessageView: View {
     @ViewBuilder private var bodyView: some View {
         switch message.body {
         case .text(let text):
+            // The whole message, its links as their words (never a raw "[words](address)").
             VStack(alignment: .leading, spacing: 16) {
-                ForEach(Array(paragraphs(text).enumerated()), id: \.offset) { _, p in
-                    Text(p)
+                ForEach(Array(paragraphs(ThreadStyle.full(text)).enumerated()), id: \.offset) { _, p in
+                    Text(ThreadStyle.display(p))
                         .inboxFont(.body)
                         .foregroundStyle(palette.ink)
+                        .tint(palette.accent)
+                        .environment(\.openURL, OpenURLAction { url in
+                            switch url.scheme?.lowercased() {
+                            case "mailto":
+                                Task { await model.parent?.newMessage(mailto: url) }
+                                return .handled
+                            case "http", "https":
+                                return model.wordsTapped(url, words: ThreadStyle.words(for: url, in: p)) ? .systemAction : .handled
+                            default:
+                                return .systemAction
+                            }
+                        })
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
