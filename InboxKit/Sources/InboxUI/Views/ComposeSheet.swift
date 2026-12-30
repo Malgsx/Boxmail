@@ -28,7 +28,7 @@ struct ComposeSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             band
-            field("To") {
+            field("To", focus: .to) {
                 HStack(spacing: 8) {
                     AddressField(label: "To", model: model, text: \.toText)
                         .focused($focus, equals: .to)
@@ -37,7 +37,7 @@ struct ComposeSheet: View {
                             .inboxFont(.meta, weight: 500)
                             .foregroundStyle(palette.faint)
                             .buttonStyle(.plain)
-                            .frame(minHeight: 22)
+                            .frame(minHeight: 28)
                             .contentShape(Rectangle())
                             .accessibilityLabel("Add Cc and Bcc")
                             .accessibilityIdentifier("compose-show-copies")
@@ -46,12 +46,12 @@ struct ComposeSheet: View {
             }
             VStack(spacing: 0) {
                 if model.showsCopies {
-                    field("Cc") {
+                    field("Cc", focus: .cc) {
                         AddressField(label: "Cc", model: model, text: \.ccText)
                             .focused($focus, equals: .cc)
                     }
                     VStack(spacing: 0) {
-                        field("Bcc") {
+                        field("Bcc", focus: .bcc) {
                             AddressField(label: "Bcc", model: model, text: \.bccText)
                                 .focused($focus, equals: .bcc)
                         }
@@ -143,9 +143,11 @@ struct ComposeSheet: View {
                 .accessibilityIdentifier("compose-from")
             }
         }
-        field("Subject") {
+        field("Subject", focus: .subject) {
             TextField("", text: $model.subject)
                 .inboxFont(.row)
+                .focused($focus, equals: .subject)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .accessibilityLabel("Subject")
         }
         // Only when the Mac can ask the recipient's mail app for a read receipt.
@@ -312,7 +314,7 @@ struct ComposeSheet: View {
         .overlay(alignment: .bottom) { Hairline().padding(.horizontal, 20) }
     }
 
-    private func field<V: View>(_ label: String, @ViewBuilder value: () -> V) -> some View {
+    private func field<V: View>(_ label: String, focus target: ComposeFocus? = nil, @ViewBuilder value: () -> V) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(label)
@@ -325,7 +327,11 @@ struct ComposeSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, 11)
-            .frame(minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if let target { focus = target }
+            }
             Hairline()
         }
         .padding(.horizontal, 20)
@@ -441,6 +447,7 @@ struct AddressField: View {
     var body: some View {
         TextField("", text: Binding(get: { model[keyPath: text] }, set: { model[keyPath: text] = $0 }))
             .inboxFont(.row)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             .autocorrectionDisabled()
             .accessibilityLabel(label)
             .accessibilityIdentifier("compose-\(label.lowercased())")

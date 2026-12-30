@@ -125,7 +125,7 @@ import Testing
         #expect(d.fromName == "Family")
         d.body = "Side gate, got it."
         let hold = try await s.send(d)
-        #expect(hold.until == fixedNow.addingTimeInterval(10))
+        #expect(hold.until == fixedNow.addingTimeInterval(SendHold.seconds))
         #expect(await s.isHeld(hold.id))
         let back = try await s.undoSend(hold.id)
         #expect(back.body == "Side gate, got it.")

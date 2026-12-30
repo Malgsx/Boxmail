@@ -16,14 +16,14 @@ public enum RecipientField: Hashable, Sendable, CaseIterable {
 
 /// Which field of the composer has the keyboard.
 public enum ComposeFocus: Hashable, Sendable {
-    case to, cc, bcc, body
+    case to, cc, bcc, subject, body
 
     public var recipientField: RecipientField? {
         switch self {
         case .to: .to
         case .cc: .cc
         case .bcc: .bcc
-        case .body: nil
+        case .subject, .body: nil
         }
     }
 

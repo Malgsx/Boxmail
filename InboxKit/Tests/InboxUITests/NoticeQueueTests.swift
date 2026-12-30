@@ -11,7 +11,7 @@ import Testing
 
     @Test func durations() {
         #expect(Notice.Duration.standard.seconds == 5)
-        #expect(Notice.Duration.hold.seconds == 10)
+        #expect(Notice.Duration.hold.seconds == SendHold.seconds)
         #expect(Notice.Duration.changedElsewhere.seconds == 10)
         #expect(Notice.Duration.draftSaved.seconds == 3)
         #expect(Notice.Duration.news.seconds == 8)
@@ -125,14 +125,14 @@ import Testing
         var q = NoticeQueue()
         q.setSheet(open: true, now: t0)
         q.post(Notice(Words.sending, subject: "Re: Lunch?", undo: .send("o1"), duration: .hold), now: t0)
-        q.setSheet(open: false, now: at(4))
-        #expect(q.current?.endsAt == at(10))
+        q.setSheet(open: false, now: at(1))
+        #expect(q.current?.endsAt == at(SendHold.seconds))
 
         var r = NoticeQueue()
         r.setSheet(open: true, now: t0)
         r.post(Notice(Words.sending, undo: .send("o1"), duration: .hold), now: t0)
-        r.tick(now: at(11))
-        r.setSheet(open: false, now: at(11))
+        r.tick(now: at(SendHold.seconds + 1))
+        r.setSheet(open: false, now: at(SendHold.seconds + 1))
         #expect(r.current == nil)
         #expect(r.history.isEmpty)
     }
@@ -150,9 +150,9 @@ import Testing
     @Test func aHoldsUndoMovesToHistoryGoodUntilItsTimeWasUp() {
         var q = NoticeQueue()
         q.post(Notice(Words.sending, undo: .send("o1"), duration: .hold), now: t0)
-        q.post(doneA, now: at(2))
+        q.post(doneA, now: at(1))
         #expect(q.history.count == 2)
-        q.tick(now: at(10))
+        q.tick(now: at(SendHold.seconds))
         #expect(q.history.map(\.undo) == [.action("a")])
     }
 
@@ -176,7 +176,7 @@ import Testing
         var q = NoticeQueue()
         q.post(Notice(Words.sending, undo: .send("o"), duration: .hold), now: t0)
         q.post(doneA, now: at(1))
-        #expect(q.nextDeadline == at(6))
+        #expect(q.nextDeadline == min(at(SendHold.seconds), at(6)))
     }
 
     @Test func spokenWords() {

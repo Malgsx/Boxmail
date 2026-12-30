@@ -169,8 +169,9 @@ public final class InboxModel {
         case .receipts(let id):
             if conversation?.id == id { await conversation?.refreshReceipts() }
         case .sent(let id):
-            // The hold is over and it went: its bubble says so now, before the thread reloads.
+            // The hold is over and it went: flip bubble to Sent and clear the hold toast at once.
             conversation?.outgoingSent(id)
+            notices.withdraw(tag: Self.sendNoticeTag(id))
         }
     }
 
@@ -955,19 +956,24 @@ public final class InboxModel {
         notices.setSheet(open: false)
     }
 
-    /// Send: the sheet closes and the notice holds the message for ten seconds with Undo.
+    private static func sendNoticeTag(_ id: OutgoingID) -> String { "send-\(id.rawValue)" }
+
+    /// Send: the sheet closes immediately so sending feels instant; if the Mac refuses, the sheet
+    /// comes back with the draft and error intact.
     func send(_ model: ComposeModel) async {
         // A reply in the conversation on screen shows in it at once, marked as going.
         let pending = model.draft.replyTo.flatMap { id in
             conversation?.id == id ? conversation?.addOutgoing(model.draft.body, from: model.draft.fromName) : nil
         }
+        dismissCompose()
         do {
             let hold = try await service.send(model.draft)
-            dismissCompose()
             if let pending { conversation?.outgoingHeld(pending, hold: hold.id) }
-            notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold))
+            notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold, tag: Self.sendNoticeTag(hold.id)))
         } catch {
             if let pending { conversation?.removeOutgoing(pending) }
+            compose = model
+            notices.setSheet(open: true)
             model.failed(Self.sentence(error))
         }
     }
@@ -993,7 +999,7 @@ public final class InboxModel {
             draft.body = Signature.starting(words, signature: signature(draft.accountID))
             let hold = try await service.send(draft)
             if let pending { conversation?.outgoingHeld(pending, hold: hold.id) }
-            notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold))
+            notices.post(Notice(Words.sending, subject: hold.subject, undo: .send(hold.id), duration: .hold, tag: Self.sendNoticeTag(hold.id)))
             return true
         } catch {
             if let createdDraftID { try? await service.discardDraft(createdDraftID) }

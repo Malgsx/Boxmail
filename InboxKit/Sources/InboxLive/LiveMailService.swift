@@ -1495,18 +1495,40 @@ public actor LiveMailService: MailService {
     }
 
     private func sendNow(_ draft: UIDraft) async throws -> Outgoing {
-        let saved = try await save(draft)
+        let id = LiveID.draft(draft.id)
+        let targetID: WireDraftID
+        let targetRevision: Int64
+        let targetFields: DraftFields
+        // Fast path: when autosave already persisted these exact fields, send in a single round trip
+        // instead of fetching or re-saving the draft first.
+        if discarded[id] == nil, let known = drafts[id],
+           known.fields.to == draft.to,
+           known.fields.cc == draft.cc,
+           known.fields.bcc == draft.bcc,
+           known.fields.subject == draft.subject,
+           known.fields.body == draft.body,
+           known.fields.askReceipt == (draft.askReceipt ?? known.fields.askReceipt),
+           known.quote == (draft.quoted ?? "") {
+            targetID = id
+            targetRevision = known.revision
+            targetFields = known.fields
+        } else {
+            let saved = try await save(draft)
+            targetID = saved.id
+            targetRevision = saved.revision
+            targetFields = saved.fields
+        }
         func attempt(_ revision: Int64) async throws -> Outgoing {
-            let answer = try await client.send(.sendDraft(saved.id, revision: revision), idempotencyKey: UUID().uuidString.lowercased())
+            let answer = try await client.send(.sendDraft(targetID, revision: revision), idempotencyKey: UUID().uuidString.lowercased())
             guard case .submission(let o) = answer else { throw InboxError.unexpectedAnswer(expected: "Submission", got: answer.name) }
             return o
         }
         do {
-            return try await attempt(saved.revision)
+            return try await attempt(targetRevision)
         } catch InboxError.fault(.stale) {
             // Sent only if the draft still says what the person sent.
-            let current = try await client.getDraft(saved.id)
-            guard current.fields == saved.fields else {
+            let current = try await client.getDraft(targetID)
+            guard current.fields == targetFields else {
                 throw MailError("This draft was changed on your Mac. Open it again to see what's there.")
             }
             return try await attempt(current.revision)

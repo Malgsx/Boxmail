@@ -537,7 +537,7 @@ public struct MailError: Error, Sendable, Hashable, LocalizedError {
     public var errorDescription: String? { message }
 }
 
-/// The hold before a sent message goes (style.md: a message's hold, ten seconds).
+/// The hold before a sent message goes: short enough to feel instant while keeping Undo.
 public enum SendHold {
-    public static let seconds: TimeInterval = 10
+    public static let seconds: TimeInterval = 2
 }
