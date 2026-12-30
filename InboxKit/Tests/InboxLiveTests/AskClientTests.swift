@@ -183,7 +183,7 @@ extension AskClient {
         let context = AskContext(screen: .list, title: "All inboxes", account: nil, tab: "Important", selected: false, items: many)
         let full = try JSONSerialization.data(withJSONObject: AskClient.contextObject(context), options: AskClient.jsonOptions)
         #expect(full.count > AskContext.maxBytes)
-        let fitted = try #require(try AskClient.fittedContext(context))
+        let fitted = try #require(try AskClient.fittedAttachment(AskAttachment(screen: context)))
         let data = try JSONSerialization.data(withJSONObject: fitted, options: AskClient.jsonOptions)
         #expect(data.count <= AskContext.maxBytes)
         let items = try #require(fitted["items"] as? [[String: Any]])

@@ -242,13 +242,6 @@ public enum ReaderHTML {
 
     // MARK: Attributes
 
-    /// The attributes of a tag's inside (what follows its name), read as HTMLScan reads a tag:
-    /// unquoted values end at a space or '>', never at '/'.
-    static func parseAttributes(_ raw: String) -> [HTMLAttribute] {
-        let bytes = Array(("x " + raw + ">").utf8)
-        return HTMLScan.readTag(bytes, from: 0, closing: false)?.0.attributes ?? []
-    }
-
     static func serializeAttributes(_ attrs: [HTMLAttribute]) -> String {
         var out = ""
         for attr in attrs {
@@ -301,11 +294,6 @@ public enum ReaderHTML {
 
     // MARK: Regular expressions
 
-    static func replace(_ pattern: String, in s: String, with template: String) -> String {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return s }
-        return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
-    }
-
     static func replace(_ pattern: String, in s: String, _ transform: ([String]) -> String) -> String {
         guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return s }
         let ns = s as NSString
@@ -323,11 +311,6 @@ public enum ReaderHTML {
         }
         out += ns.substring(from: last)
         return out
-    }
-
-    static func firstMatch(_ pattern: String, in s: String) -> Bool {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return false }
-        return re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 }
 

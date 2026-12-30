@@ -57,10 +57,6 @@ public actor DemoAsker: MacAsker {
     public func status(id: UUID) async throws -> AskStatus {
         guard var a = asked[id] else { throw AskError.expired }
         if a.feedback {
-            // As the Mac's helper titles it: the first 50 characters on one line, "…" if cut.
-            let line = a.text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            let head = line.count > 50 ? String(line.prefix(50)) + "…" : line
-            _ = head
             return AskStatus(state: .done, answer: "Sent to OpenCode on your Mac as a new “Box Mail feedback” session. To go ahead, open it, switch its agent to Build and reply “approved”.")
         }
         let elapsed = clock.now - a.at

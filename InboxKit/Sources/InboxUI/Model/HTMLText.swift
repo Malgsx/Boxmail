@@ -349,11 +349,11 @@ public enum HTMLText {
         return words.contains { $0 == "hidden" || $0.hasPrefix("hidden=") }
     }
 
-    /// Collapses runs of spaces, trims each line (a nested list item keeps its indent) and keeps
-    /// at most one blank line between blocks.
     /// A space inside <pre>, held apart from the spaces that collapse until the end.
     fileprivate static let kept: Unicode.Scalar = "\u{E001}"
 
+    /// Collapses runs of spaces, trims each line (a nested list item keeps its indent) and keeps
+    /// at most one blank line between blocks.
     private static func finish(_ text: String) -> String {
         var t = stripInvisible(text)
         t = stripBoxRuns(t)

@@ -43,7 +43,7 @@ public struct Notice: Sendable, Hashable {
         case refusal(of: NoticeUndo)
     }
 
-    /// style.md: five seconds; a message's hold ten; "changed elsewhere" ten; "Draft saved"
+    /// style.md: five seconds; a message's hold as long as `SendHold`; "changed elsewhere" ten; "Draft saved"
     /// three; the download's news eight.
     public enum Duration: Sendable, Hashable {
         case standard, hold, changedElsewhere, draftSaved, news

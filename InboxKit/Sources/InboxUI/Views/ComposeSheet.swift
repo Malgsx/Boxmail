@@ -296,7 +296,6 @@ struct ComposeSheet: View {
         .frame(minHeight: 52)
     }
 
-    /// .fld: a 58 pt faint label, 10 to the value, 11 above and below, a hairline under.
     /// "Ask for a read receipt", starting as Settings says, with what it means under it.
     private var receiptOption: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -314,6 +313,7 @@ struct ComposeSheet: View {
         .overlay(alignment: .bottom) { Hairline().padding(.horizontal, 20) }
     }
 
+    /// .fld: a 58 pt faint label, 10 to the value, 11 above and below, a hairline under.
     private func field<V: View>(_ label: String, focus target: ComposeFocus? = nil, @ViewBuilder value: () -> V) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {

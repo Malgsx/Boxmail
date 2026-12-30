@@ -67,14 +67,6 @@ public actor AskClient: MacAsker {
                 "selected": context.selected, "items": items]
     }
 
-    /// The context within the Mac's 8 KiB, rows dropped from the end until it fits; nil when
-    /// there's none (or even its bare shape is too big).
-    static func fittedContext(_ context: AskContext?) throws -> [String: Any]? {
-        guard let context else { return nil }
-        let fitted = try context.fitted { try JSONSerialization.data(withJSONObject: contextObject($0), options: jsonOptions) }
-        return fitted.map { contextObject($0.0) }
-    }
-
     static func body(id: UUID, text: String, context: AskContext? = nil) throws -> Data {
         try body(id: id, text: text, attachment: AskAttachment(screen: context))
     }
@@ -85,7 +77,7 @@ public actor AskClient: MacAsker {
     /// there's nothing to send.
     static func attachmentObject(_ a: AskAttachment) -> [String: Any]? {
         let asks: [[String: Any]] = a.earlier.map {
-            var entry: [String: Any] = ["q": $0.question, "a": $0.answer, "at": Int64(($0.at.timeIntervalSince1970 * 1000).rounded())]
+            var entry: [String: Any] = ["q": $0.question, "a": $0.answer, "at": $0.at.unixMilliseconds]
             if $0.failed { entry["failed"] = true }
             return entry
         }

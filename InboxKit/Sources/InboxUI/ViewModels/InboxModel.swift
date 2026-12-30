@@ -839,7 +839,7 @@ public final class InboxModel {
 
     // MARK: Writing
 
-    /// The person's own accounts a new message can go from, in the drawer's order. The demo's
+    /// The person's own accounts a new message can go from, in the Mac's order. The demo's
     /// made-up accounts aren't among them.
     public var senders: [Account] {
         directory?.accounts.filter { $0.canSend && !$0.synthetic } ?? []

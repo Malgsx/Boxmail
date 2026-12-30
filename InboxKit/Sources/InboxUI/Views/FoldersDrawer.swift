@@ -94,7 +94,7 @@ struct FoldersDrawer: View {
                         } action: {
                             Task { await model.select(place: entry.place) }
                         }
-                        .drawerReorder(group: "places", id: entry.place.orderID, siblings: placeIDs, title: entry.name,
+                        .drawerReorder(group: "places", id: entry.place.orderID, siblings: placeIDs,
                                        dragging: $dragging, move: movePlace)
                     }
                     heading("Accounts")
@@ -112,7 +112,7 @@ struct FoldersDrawer: View {
                         } action: {
                             Task { await model.select(place: .inbox(account.id)) }
                         }
-                        .drawerReorder(group: "accounts", id: account.id.rawValue, siblings: accountIDs, title: account.name,
+                        .drawerReorder(group: "accounts", id: account.id.rawValue, siblings: accountIDs,
                                        dragging: $dragging, move: moveAccount)
                     }
                     if let account = labelsAccount, !account.labels.isEmpty || account.canCreateLabels {
@@ -129,7 +129,7 @@ struct FoldersDrawer: View {
                                 let siblings = ordered.filter { parents[$0.id] == parent }.map(\.id.rawValue)
                                 folderRow(row, account: account.id)
                                     .drawerReorder(group: "folders:\(account.id.rawValue):\(parent?.rawValue ?? "")", id: row.label.id.rawValue,
-                                                   siblings: siblings, title: row.title, identifies: false, dragging: $dragging) { id, target in
+                                                   siblings: siblings, identifies: false, dragging: $dragging) { id, target in
                                         moveLabel(id, to: target, account: account)
                                     }
                                     .contextMenu { folderMenu(row.label, account: account) }
@@ -446,9 +446,9 @@ extension View {
     /// A drawer row that a long press lifts and a drag moves within its group (the rows it passes
     /// make room), with VoiceOver's Move up and Move down doing the same a step at a time. A tap
     /// still does what the row does; the long press menu, where the row has one, still opens.
-    func drawerReorder(group: String, id: String, siblings: [String], title: String, identifies: Bool = true,
+    func drawerReorder(group: String, id: String, siblings: [String], identifies: Bool = true,
                        dragging: Binding<DrawerDrag?>, move: @escaping (String, String) -> Void) -> some View {
-        modifier(DrawerReorder(group: group, id: id, siblings: siblings, title: title, identifies: identifies, dragging: dragging, move: move))
+        modifier(DrawerReorder(group: group, id: id, siblings: siblings, identifies: identifies, dragging: dragging, move: move))
     }
 }
 
@@ -456,7 +456,6 @@ private struct DrawerReorder: ViewModifier {
     let group: String
     let id: String
     let siblings: [String]
-    let title: String
     /// Names the row for UI tests (off where the row holds several controls: it names its own).
     let identifies: Bool
     @Binding var dragging: DrawerDrag?

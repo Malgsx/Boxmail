@@ -54,8 +54,7 @@ private func arrival(_ seq: Int, account: String, conversation: String, message:
     let live = service(mac)
     let c = try await live.conversation(cid("work", "t-solo"))
     #expect(c.id == cid("work", "t-real"))
-    #expect(LiveMailService.current(asked: WireKey(account: WireAccountID("work"), id: WireConversationID("t-solo")),
-                                    page: try readerPage("work", "t-real")).id == WireConversationID("t-real"))
+    #expect(LiveMailService.current(try readerPage("work", "t-real")).id == WireConversationID("t-real"))
 }
 
 @Test func aConversationThatDoesntOpenIsGoneNotSomeOtherError() async throws {

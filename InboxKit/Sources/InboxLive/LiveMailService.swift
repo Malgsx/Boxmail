@@ -61,6 +61,7 @@ public actor LiveMailService: MailService {
         var revision: Int64
         var account: WireAccountID
         var from: String?
+        var attachments: [DraftAttachment]
         /// As the composer shows them: 'body' is the person's words only.
         var fields: DraftFields
         /// The quoted original, apart ("" when there is none).
@@ -230,9 +231,6 @@ public actor LiveMailService: MailService {
         if let t = lastSend, now - t < .seconds(SendHold.seconds + 5) { return false }
         return true
     }
-
-    /// The binding in use (tests).
-    var binding: UInt64 { era }
 
     // MARK: Lifecycle
 
@@ -778,9 +776,7 @@ public actor LiveMailService: MailService {
     /// place to read the Mac's answer for it.
     /// The Mac answers an old key with the page of the conversation the mail is in now (its
     /// `key`, with `moved_from` naming the old one); `key` is authoritative either way.
-    static func current(asked: WireKey, page: ReaderPage) -> WireKey {
-        page.key
-    }
+    static func current(_ page: ReaderPage) -> WireKey { page.key }
 
     /// Where a message is now, for a conversation id that no longer opens: the newest arrivals
     /// first (they pair messages with conversations), then the newest conversations of its
@@ -801,7 +797,7 @@ public actor LiveMailService: MailService {
                 .prefix(Self.locateReads)
             for key in candidates {
                 guard let page = try? await client.reader(key) else { continue }
-                if page.messages.contains(where: { $0.id == wanted }) { return LiveID.conversation(Self.current(asked: key, page: page)) }
+                if page.messages.contains(where: { $0.id == wanted }) { return LiveID.conversation(Self.current(page)) }
             }
             return nil
         }
@@ -882,11 +878,9 @@ public actor LiveMailService: MailService {
             revision = max(revision, page.revision)
             // The Mac may answer with the conversation where the mail is now: that key is used
             // from here on (the screens adopt the answer's id).
-            let liveKey = Self.current(asked: key, page: page)
+            let liveKey = Self.current(page)
             let liveID = LiveID.conversation(liveKey)
-            var answered = page
             if liveKey != key {
-                answered.key = liveKey
                 if gen == openGeneration { open = liveID }
                 // Where it was listed carries over: actions go by the current key from here on.
                 if shown[liveID] == nil, let seen = shown[id] {
@@ -902,7 +896,7 @@ public actor LiveMailService: MailService {
             } else {
                 bodies = await htmlBodies(liveKey, messages: messages, cursors: cursors)
             }
-            return LiveMap.conversation(answered, messages: messages, account: account(liveKey.account),
+            return LiveMap.conversation(page, messages: messages, account: account(liveKey.account),
                                         failures: bodyFailures, offline: offline, bodies: bodies)
         }
     }
@@ -1273,7 +1267,7 @@ public actor LiveMailService: MailService {
 
     private func memo(_ d: WireDraft) {
         let (fields, quote) = Self.parts(d)
-        drafts[d.id] = DraftMemo(revision: d.revision, account: d.account, from: d.from, fields: fields, quote: quote)
+        drafts[d.id] = DraftMemo(revision: d.revision, account: d.account, from: d.from, attachments: d.attachments, fields: fields, quote: quote)
     }
 
     /// A draft's fields with the person's words alone, and its quote (DraftText.split).
@@ -1498,7 +1492,9 @@ public actor LiveMailService: MailService {
         let id = LiveID.draft(draft.id)
         let targetID: WireDraftID
         let targetRevision: Int64
-        let targetFields: DraftFields
+        let targetParts: (DraftFields, String)
+        let targetFrom: String?
+        let targetAttachments: [DraftAttachment]
         // Fast path: when autosave already persisted these exact fields, send in a single round trip
         // instead of fetching or re-saving the draft first.
         if discarded[id] == nil, let known = drafts[id],
@@ -1511,12 +1507,16 @@ public actor LiveMailService: MailService {
            known.quote == (draft.quoted ?? "") {
             targetID = id
             targetRevision = known.revision
-            targetFields = known.fields
+            targetParts = (known.fields, known.quote)
+            targetFrom = known.from
+            targetAttachments = known.attachments
         } else {
             let saved = try await save(draft)
             targetID = saved.id
             targetRevision = saved.revision
-            targetFields = saved.fields
+            targetParts = Self.parts(saved)
+            targetFrom = saved.from
+            targetAttachments = saved.attachments
         }
         func attempt(_ revision: Int64) async throws -> Outgoing {
             let answer = try await client.send(.sendDraft(targetID, revision: revision), idempotencyKey: UUID().uuidString.lowercased())
@@ -1526,9 +1526,11 @@ public actor LiveMailService: MailService {
         do {
             return try await attempt(targetRevision)
         } catch InboxError.fault(.stale) {
-            // Sent only if the draft still says what the person sent.
+            // Sent only if the draft still says what the person sent (including From and attachments).
             let current = try await client.getDraft(targetID)
-            guard current.fields == targetFields else {
+            let now = Self.parts(current)
+            guard now.0 == targetParts.0, now.1 == targetParts.1,
+                  current.from == targetFrom, current.attachments == targetAttachments else {
                 throw MailError("This draft was changed on your Mac. Open it again to see what's there.")
             }
             return try await attempt(current.revision)
@@ -1561,7 +1563,6 @@ public actor LiveMailService: MailService {
     // MARK: For tests
 
     func shownState(_ id: UIConversationID) -> Shown? { shown[id] }
-    var openConversation: UIConversationID? { open }
     var streamState: LiveMap.Stream { stream }
     var pendingChanges: [MailChange] { pending }
 }

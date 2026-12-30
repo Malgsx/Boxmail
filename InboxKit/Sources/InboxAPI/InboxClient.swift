@@ -480,7 +480,7 @@ public final class InboxClient: Sendable {
 
     // MARK: - Plumbing
 
-    func endpoint(_ path: String, query: [URLQueryItem]? = nil) throws -> URL {
+    func endpoint(_ path: String) throws -> URL {
         guard path.hasPrefix("/") else { throw InboxError.notDownloadable(path) }
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               let host = components.host, !host.isEmpty,
@@ -496,7 +496,7 @@ public final class InboxClient: Sendable {
         var base = components.percentEncodedPath
         while base.hasSuffix("/") { base.removeLast() }
         components.percentEncodedPath = base + path
-        components.queryItems = query
+        components.queryItems = nil
         guard let url = components.url else { throw InboxError.notDownloadable(path) }
         return url
     }

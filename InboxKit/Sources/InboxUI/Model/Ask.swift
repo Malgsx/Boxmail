@@ -152,9 +152,6 @@ public struct AskAttachment: Equatable, Sendable {
         self.app = app
     }
 
-    /// Nothing to send along.
-    public var isEmpty: Bool { kind == .ask && screen == nil && earlier.isEmpty && app == nil }
-
     /// The attachment and its encoding, within \`limit\` bytes: the oldest exchanges dropped first,
     /// then the screen's rows from the end, then the screen. Nil if even that is too big.
     public func fitted(limit: Int = AskContext.maxBytes, encode: (AskAttachment) throws -> Data) rethrows -> (AskAttachment, Data)? {

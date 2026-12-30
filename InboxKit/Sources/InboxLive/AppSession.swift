@@ -39,7 +39,7 @@ public struct AuthStores: Sendable {
 /// One of the person's Macs as Settings lists it.
 public struct PairedMac: Identifiable, Equatable, Sendable {
     public var id: String
-    /// The Mac's name ("Mac" when it gives none).
+    /// The Mac's name ("Server" when it gives none).
     public var name: String
     /// `"desktop"` or `"portable"`, when the Mac says.
     public var kind: String?

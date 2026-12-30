@@ -38,11 +38,14 @@ struct ConversationScreen: View {
             VStack(spacing: 0) {
                 NoticeHost(center: inbox.notices)
                 if let c = model.conversation {
-                    if asThread && inbox.canSend(from: c.accountID) {
+                    switch ConversationReplyBar.kind(asThread: asThread, canSend: inbox.canSend(from: c.accountID)) {
+                    case .thread:
                         ThreadReplyBar(placeholder: Words.replyTo(c.replyTarget?.displayName ?? ""),
                                        send: { await inbox.quickReply(to: c.id, text: $0) })
-                    } else {
+                    case .bar:
                         replyBar(c)
+                    case .none:
+                        EmptyView()
                     }
                 }
             }
@@ -369,6 +372,19 @@ struct ConversationScreen: View {
             .padding(.bottom, 6)
         }
         .background(palette.page)
+    }
+}
+
+/// Which reply control sits at the bottom of a conversation: the thread's field, the page's
+/// Reply/Forward bar, or neither when the account can't send.
+enum ConversationReplyBar: Equatable {
+    case none
+    case thread
+    case bar
+
+    static func kind(asThread: Bool, canSend: Bool) -> Self {
+        guard canSend else { return .none }
+        return asThread ? .thread : .bar
     }
 }
 

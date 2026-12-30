@@ -23,7 +23,7 @@ public final class ConversationModel {
     public private(set) var imagesShown: Set<MessageID> = []
     /// A tapped link waiting for the person to confirm where it goes.
     public var pendingLink: MailLink?
-    /// Formatted messages' measured heights, by message, width and whether images show, so a
+    /// Formatted messages' measured heights, by message and whether images show, so a
     /// message scrolled away and back keeps its place.
     @ObservationIgnored private var htmlHeights: [String: Double] = [:]
     /// Cleaned documents, made once per message, appearance and Show.

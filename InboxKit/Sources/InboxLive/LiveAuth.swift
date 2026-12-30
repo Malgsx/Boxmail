@@ -30,7 +30,7 @@ public struct SessionAuth: LiveAuth {
     }
 }
 
-/// A fixed bearer that cannot be renewed (tests and the live smoke run).
+/// A fixed bearer that cannot be renewed (one errand on a standby Mac, tests and the live smoke run).
 public struct StaticTokenAuth: LiveAuth {
     private let bearer: String
     public init(_ bearer: String) { self.bearer = bearer }

@@ -102,12 +102,12 @@ struct LinkFacts: Sendable {
         guard let meta = try? await provider.startFetchingMetadata(for: url) else { return nil }
         var facts = LinkFacts(title: meta.title?.trimmingCharacters(in: .whitespacesAndNewlines), picture: nil)
         if facts.title?.isEmpty == true { facts.title = nil }
-        if let item = meta.imageProvider ?? meta.iconProvider, item.canLoadObject(ofClass: UIImage.self) {
+        if let item = meta.imageProvider, item.canLoadObject(ofClass: UIImage.self) {
             let image: UIImage? = await withCheckedContinuation { done in
                 _ = item.loadObject(ofClass: UIImage.self) { object, _ in done.resume(returning: object as? UIImage) }
             }
-            // An icon alone is too small to stretch across a card.
-            if let image, meta.imageProvider != nil, image.size.width >= 120 { facts.picture = Image(uiImage: image) }
+            // Anything smaller is too small to stretch across a card.
+            if let image, image.size.width >= 120 { facts.picture = Image(uiImage: image) }
         }
         known[url] = facts
         if known.count > 200 { known.removeAll() }

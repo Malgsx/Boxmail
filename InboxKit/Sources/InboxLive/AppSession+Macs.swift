@@ -275,7 +275,8 @@ extension AppSession {
                           !Task.isCancelled else { return }
                     let way = transport(signedIn.endpoint)
                     defer { (way as? URLSessionTransport)?.session.invalidateAndCancel() }
-                    let client = PushClient(baseURL: signedIn.endpoint.baseURL, auth: StaticAuth(signedIn.token), transport: way)
+                    // Its bearer is for this one errand: there is no renewing it (a 401 ends the errand).
+                    let client = PushClient(baseURL: signedIn.endpoint.baseURL, auth: StaticTokenAuth(signedIn.token), transport: way)
                     await operation(client)
                 }
             }
@@ -362,11 +363,4 @@ extension AppSession {
     static func staleList(_ name: String?) -> String {
         LiveMap.refusal(AuthError.staleList, name: name ?? "other Mac") ?? ""
     }
-}
-/// A standby Mac's bearer for one errand: there is no renewing it (a 401 ends the errand).
-private struct StaticAuth: LiveAuth {
-    let bearer: String
-    init(_ bearer: String) { self.bearer = bearer }
-    func token() async throws -> String { bearer }
-    func renew(rejected: String) async throws -> String { throw AuthError.notSignedIn }
 }
